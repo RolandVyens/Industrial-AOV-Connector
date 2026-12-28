@@ -20,6 +20,20 @@ def gh(*args):
     return subprocess.check_output(["gh", *args], text=True, encoding="utf-8")
 
 
+def extension_notes(tag, release):
+    # Blender's ExtensionVersionSerializer limits release_notes to 1024 characters.
+    notes = release["body"].strip()
+    if len(notes) <= 1024:
+        return notes
+    summary = Path(__file__).resolve().parents[1] / "release-notes" / f"{tag}.md"
+    if not summary.is_file():
+        raise ValueError(f"Provide a short Blender Extensions summary in {summary.name}")
+    notes = summary.read_text(encoding="utf-8-sig").strip()
+    if not 1 <= len(notes) <= 1024:
+        raise ValueError("Blender Extensions summary must contain 1–1024 characters")
+    return notes
+
+
 def main():
     tag = os.environ["RELEASE_TAG"]
     if not re.fullmatch(r"release[0-9]+\.[0-9]+\.[0-9]+", tag):
@@ -33,6 +47,8 @@ def main():
         raise ValueError("Only published stable releases can be uploaded")
     if not release["body"].strip():
         raise ValueError("Release notes are empty")
+    notes = extension_notes(tag, release)
+    print(f"Blender Extensions release notes: {len(notes)} characters")
     assets = [a for a in release["assets"] if a["name"].endswith(".zip")]
     if len(assets) != 1:
         raise ValueError("Expected exactly one ZIP asset in the release")
@@ -62,7 +78,7 @@ def main():
             return
         boundary = "blender-" + uuid.uuid4().hex
         chunks = []
-        for name, value in [("release_notes", release["body"].encode("utf-8")), ("version_file", data)]:
+        for name, value in [("release_notes", notes.encode("utf-8")), ("version_file", data)]:
             header = f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"'
             if name == "version_file":
                 header += '; filename="Industrial-AOV-Connector.zip"\r\nContent-Type: application/zip'
