@@ -6,13 +6,15 @@ This module contains all functions for creating, connecting, and arranging
 compositor nodes.
 """
 
+from collections import defaultdict
+
 import bpy
 
+from .node_registry import NodeRegistry, identity, output_slot_name
 from ..sort_passes import PassSorter
 from ..handy_functions import (
     BlenderCompat,
     CompositorHelper,
-    extract_string_between_patterns,
     arrange_list,
     sorting_data,
 )
@@ -29,7 +31,6 @@ from ..constants import (
     EXR_CODEC_DEFAULT,
     EXR_COLOR_DEPTH_RGBA,
     EXR_COLOR_DEPTH_DATA,
-    NODE_NAME_SEPARATOR,
     DENOISE_EXCLUDE_PASSES,
     DATA_LAYER_PREFIX,
     DATA_LAYER_SUFFIX,
@@ -157,32 +158,33 @@ def should_create_denoise_node(socket, material_aovs, denoise_col=False):
     return True
 
 
-def create_denoise_nodes(tree, view_layer, color_sockets, material_aovs, denoise_col):
+def create_denoise_nodes(registry, view_layer, color_sockets, material_aovs, denoise_col):
     """Create denoise nodes for eligible color sockets.
     
     Args:
-        tree: The compositor node tree
+        registry: Node registry for this build
         view_layer: Name of the view layer
         color_sockets: List of color pass names
         material_aovs: Set of material AOV names to exclude
         denoise_col: If True, include color passes in denoising
     """
-    if color_sockets == ["Image"]:
-        return
+    denoise_nodes = {}
     for socket in color_sockets:
         if should_create_denoise_node(socket, material_aovs, denoise_col):
-            dn = tree.nodes.new("CompositorNodeDenoise")
-            dn.name = f"{view_layer}--{socket}_Dn"
-            dn.label = f"{view_layer}_{socket}_DN"
-            dn.location = 600, 0
-            dn.hide = True
+            dn = registry.ensure(view_layer, f"{socket}_Dn", "CompositorNodeDenoise")
+            if dn not in registry.reused:
+                dn.label = f"{view_layer}_{socket}_DN"
+                dn.location = 600, 0
+                dn.hide = True
+            denoise_nodes[socket] = dn
+    return denoise_nodes
 
 
-def create_vector_conversion_nodes(tree, view_layer, vector_sockets):
+def create_vector_conversion_nodes(registry, view_layer, vector_sockets):
     """Create Break, Combine and Invert nodes for vector passes.
     
     Args:
-        tree: The compositor node tree
+        registry: Node registry for this build
         view_layer: Name of the view layer
         vector_sockets: List of vector pass names (will be modified to remove Denoising Normal)
     """
@@ -195,22 +197,19 @@ def create_vector_conversion_nodes(tree, view_layer, vector_sockets):
     
     for socket in vector_sockets:
         # Break node (Separate XYZ)
-        brk = tree.nodes.new(BlenderCompat.separate_xyz_node_id)
-        brk.name = f"{view_layer}--{socket}_Break"
+        brk = registry.ensure(view_layer, f"{socket}_Break", BlenderCompat.separate_xyz_node_id)
         brk.label = f"{view_layer}_{socket}_BREAK"
         brk.hide = True
         brk.location = 500, 0
         
         # Combine node (Combine XYZ)
-        comb = tree.nodes.new(BlenderCompat.combine_xyz_node_id)
-        comb.name = f"{view_layer}--{socket}_Combine"
+        comb = registry.ensure(view_layer, f"{socket}_Combine", BlenderCompat.combine_xyz_node_id)
         comb.label = f"{view_layer}_{socket}_COMBINE"
         comb.hide = True
         comb.location = 820, 0
         
         # Invert node (Math multiply by -1)
-        inv = tree.nodes.new(BlenderCompat.math_node_id)
-        inv.name = f"{view_layer}--{socket}_Inv"
+        inv = registry.ensure(view_layer, f"{socket}_Inv", BlenderCompat.math_node_id)
         inv.label = f"{view_layer}_{socket}_INVERT"
         inv.operation = "MULTIPLY"
         inv.inputs[1].default_value = -1
@@ -218,7 +217,7 @@ def create_vector_conversion_nodes(tree, view_layer, vector_sockets):
         inv.location = 660, 0
 
 
-def connect_vector_nodes(node_tree, view_layer, socket, output_node_name):
+def connect_vector_nodes(node_tree, nodes, socket, output_node_name):
     """Connect vector Break/Combine/Inv nodes with XYZ remapping.
     
     Performs coordinate system conversion from Blender to Nuke:
@@ -228,19 +227,18 @@ def connect_vector_nodes(node_tree, view_layer, socket, output_node_name):
     
     Args:
         node_tree: The compositor node tree
-        view_layer: Name of the view layer
+        nodes: Registry entries for the view layer
         socket: Name of the vector pass
         output_node_name: Name of the output node to connect to
     """
-    nodes = node_tree.nodes
     links = node_tree.links
     
-    brk_name = f"{view_layer}--{socket}_Break"
-    comb_name = f"{view_layer}--{socket}_Combine"
-    inv_name = f"{view_layer}--{socket}_Inv"
+    brk_name = f"{socket}_Break"
+    comb_name = f"{socket}_Combine"
+    inv_name = f"{socket}_Inv"
     
     # Input: RenderLayer output -> Break input
-    links.new(nodes[view_layer].outputs[socket], nodes[brk_name].inputs["Vector"])
+    links.new(nodes["render"].outputs[socket], nodes[brk_name].inputs["Vector"])
     # Output: Combine output -> FileOutput input
     links.new(nodes[comb_name].outputs["Vector"], nodes[output_node_name].inputs[socket])
     
@@ -258,12 +256,12 @@ def connect_vector_nodes(node_tree, view_layer, socket, output_node_name):
         links.new(nodes[brk_name].outputs["Z"], nodes[comb_name].inputs["Z"])
 
 
-def create_output_file_node(tree, view_layer, name_suffix, label_suffix,
+def create_output_file_node(registry, view_layer, name_suffix, label_suffix,
                             color_depth="16", codec=None):
     """Create a file output node with common settings.
     
     Args:
-        tree: The compositor node tree
+        registry: Node registry for this build
         view_layer: Name of the view layer
         name_suffix: Suffix for node name (e.g., "RgBA", "DaTA", "CryptoMaTTe")
         label_suffix: Suffix for node label (e.g., "RGBA", "DATA", "CryptoMatte")
@@ -273,8 +271,9 @@ def create_output_file_node(tree, view_layer, name_suffix, label_suffix,
     Returns:
         The created file output node
     """
-    fo_node = tree.nodes.new("CompositorNodeOutputFile")
-    fo_node.name = f"{view_layer}--{name_suffix}"
+    fo_node = registry.ensure(view_layer, name_suffix, "CompositorNodeOutputFile")
+    if fo_node in registry.reused:
+        return fo_node
     fo_node.label = f"{view_layer}_{label_suffix}"
     fo_node.location = 1200, 0
     if supports_multilayer_output_media_type():
@@ -289,7 +288,7 @@ def create_output_file_node(tree, view_layer, name_suffix, label_suffix,
     return fo_node
 
 
-def connect_denoise_passes(node_tree, view_layer, denoise_nodes, output_node_name):
+def connect_denoise_passes(node_tree, nodes, denoise_nodes, output_node_name):
     """Connect denoise nodes for a view layer.
     
     Sets up connections: RenderLayer -> Denoise -> FileOutput
@@ -297,30 +296,28 @@ def connect_denoise_passes(node_tree, view_layer, denoise_nodes, output_node_nam
     
     Args:
         node_tree: The compositor node tree
-        view_layer: Name of the view layer
-        denoise_nodes: List of pass names that have denoise nodes
+        nodes: Registry entries for the view layer
+        denoise_nodes: Mapping from pass names to the created denoise nodes
         output_node_name: Name of the output node to connect to
     """
-    nodes = node_tree.nodes
     links = node_tree.links
     is_cycles = bpy.context.scene.render.engine == "CYCLES"
     
-    for node in denoise_nodes:
-        dn_name = f"{view_layer}--{node}_Dn"
+    for pass_name, dn in denoise_nodes.items():
         # RenderLayer output -> Denoise input
-        links.new(nodes[view_layer].outputs[node], nodes[dn_name].inputs["Image"])
+        links.new(nodes["render"].outputs[pass_name], dn.inputs["Image"])
         # Denoise auxiliary inputs (Cycles only)
         if is_cycles:
             links.new(
-                nodes[view_layer].outputs["Denoising Normal"],
-                nodes[dn_name].inputs["Normal"],
+                nodes["render"].outputs["Denoising Normal"],
+                dn.inputs["Normal"],
             )
             links.new(
-                nodes[view_layer].outputs["Denoising Albedo"],
-                nodes[dn_name].inputs["Albedo"],
+                nodes["render"].outputs["Denoising Albedo"],
+                dn.inputs["Albedo"],
             )
         # Denoise output -> FileOutput input
-        links.new(nodes[dn_name].outputs["Image"], nodes[output_node_name].inputs[node])
+        links.new(dn.outputs["Image"], nodes[output_node_name].inputs[pass_name])
 
 
 # =============================================================================
@@ -335,15 +332,34 @@ class TreeBuilder:
         self.addon_prefs = get_addon_prefs()
         self.tree = CompositorHelper.get_node_tree(self.scene)
         self.material_aovs = get_material_aovs()
+        # Blender can truncate or uniquify node names. Keep the actual nodes per build.
+        self.denoise_nodes = defaultdict(dict)
     
+    def _prepare_current(self, layer, passes):
+        # Rebuild output slots for changed passes, preserving active denoiser settings.
+        keep = set()
+        if self.scene.IDS_UsedN and self.scene.render.engine == "CYCLES" and not (
+            self.scene.IDS_AdvMode and self.scene.IDS_UseDATALayer and is_data_layer(layer)
+        ):
+            keep = {
+                f"{name}_Dn" for name in passes.get(f"{layer}Color", [])
+                if should_create_denoise_node(name, self.material_aovs, self.addon_prefs.Denoise_Col)
+            }
+        for node in list(self.tree.nodes):
+            owner, role = identity(node)
+            if owner == layer and node.type != "R_LAYERS" and role not in keep:
+                self.tree.nodes.remove(node)
+        self.registry = NodeRegistry(self.tree)
+
     def build_all(self):
         """Create compositor nodes for all view layers."""
         viewlayer_full, viewlayers = PassSorter().sort()
 
-        if self.scene.IDS_DelNodE is True:
-            for node in self.tree.nodes:
+        if self.scene.IDS_DelNodE:
+            for node in list(self.tree.nodes):
                 if node.type != "R_LAYERS":
                     self.tree.nodes.remove(node)
+        self.registry = NodeRegistry(self.tree)
 
         if self.scene.IDS_ConfIg == "OPTION1" or self.scene.IDS_AdvMode is True:
             self._build_separate_config(viewlayer_full, viewlayers)
@@ -357,10 +373,7 @@ class TreeBuilder:
         viewlayer_full, viewlayers = PassSorter().sort()
         view_layer = bpy.context.view_layer.name
 
-        # Remove existing nodes for this view layer
-        for node in self.tree.nodes:
-            if node.type != "R_LAYERS" and node.name[: node.name.rfind("--")] == view_layer:
-                self.tree.nodes.remove(node)
+        self._prepare_current(view_layer, viewlayer_full)
 
         if self.scene.IDS_ConfIg == "OPTION1" or self.scene.IDS_AdvMode is True:
             self._build_single_layer_separate(viewlayer_full, view_layer)
@@ -384,23 +397,25 @@ class TreeBuilder:
         for node in self.tree.nodes:
             if node.type == "R_LAYERS" and node.layer == view_layer:
                 codec = "ZIPS" if not self.scene.IDS_AdvMode else self.scene.IDS_RGBACompression
-                FO_RGB_node = create_output_file_node(self.tree, view_layer, OUTPUT_SUFFIX_RGBA, LABEL_SUFFIX_RGBA, "16", codec)
-                CompositorHelper.set_output_path(FO_RGB_node, PathManager().create_final_path(view_layer, "RGBA"))
+                FO_RGB_node = create_output_file_node(self.registry, view_layer, OUTPUT_SUFFIX_RGBA, LABEL_SUFFIX_RGBA, "16", codec)
+                self.registry.set_output_path(FO_RGB_node, PathManager().create_final_path(view_layer, "RGBA"))
                 for input in viewlayer_full[f"{view_layer}Color"]:
-                    CompositorHelper.add_slot(FO_RGB_node, f"{input}")
+                    self.registry.add_slot(FO_RGB_node, f"{input}")
                 if is_deep_enabled(self.scene, view_layer) and not is_data_layer(view_layer):
                     self._create_deep_output_node(view_layer)
 
                 if self.scene.IDS_UsedN is True and self.scene.render.engine == "CYCLES":
-                    create_denoise_nodes(self.tree, view_layer, viewlayer_full.get(f"{view_layer}Color", []),
-                                       self.material_aovs, self.addon_prefs.Denoise_Col)
+                    self.denoise_nodes[view_layer] = create_denoise_nodes(
+                        self.registry, view_layer, viewlayer_full.get(f"{view_layer}Color", []),
+                        self.material_aovs, self.addon_prefs.Denoise_Col
+                    )
 
                 if viewlayer_full.get(f"{view_layer}Data") or (viewlayer_full.get(f"{view_layer}Crypto") and not self.scene.IDS_SepCryptO):
                     self._create_data_nodes(view_layer, viewlayer_full)
 
                 vector_sockets = viewlayer_full.get(f"{view_layer}Vector", [])
                 if vector_sockets:
-                    create_vector_conversion_nodes(self.tree, view_layer, vector_sockets)
+                    create_vector_conversion_nodes(self.registry, view_layer, vector_sockets)
 
                 if viewlayer_full.get(f"{view_layer}Crypto"):
                     self._create_crypto_nodes(view_layer, viewlayer_full)
@@ -409,51 +424,53 @@ class TreeBuilder:
         """Build all-in-one file for a single layer"""
         for node in self.tree.nodes:
             if node.type == "R_LAYERS" and node.layer == view_layer:
-                FO_RGB_node = create_output_file_node(self.tree, view_layer, OUTPUT_SUFFIX_ALL, LABEL_SUFFIX_ALL, "32", "ZIPS")
-                CompositorHelper.set_output_path(FO_RGB_node, PathManager().create_final_path(view_layer, "All"))
+                FO_RGB_node = create_output_file_node(self.registry, view_layer, OUTPUT_SUFFIX_ALL, LABEL_SUFFIX_ALL, "32", "ZIPS")
+                self.registry.set_output_path(FO_RGB_node, PathManager().create_final_path(view_layer, "All"))
                 for input in viewlayer_full[f"{view_layer}Color"]:
-                    CompositorHelper.add_slot(FO_RGB_node, f"{input}")
+                    self.registry.add_slot(FO_RGB_node, f"{input}")
                 if is_deep_enabled(self.scene, view_layer) and not is_data_layer(view_layer):
                     self._create_deep_output_node(view_layer)
 
                 if self.scene.IDS_UsedN is True and self.scene.render.engine == "CYCLES":
-                    create_denoise_nodes(self.tree, view_layer, viewlayer_full.get(f"{view_layer}Color", []),
-                                       self.material_aovs, self.addon_prefs.Denoise_Col)
+                    self.denoise_nodes[view_layer] = create_denoise_nodes(
+                        self.registry, view_layer, viewlayer_full.get(f"{view_layer}Color", []),
+                        self.material_aovs, self.addon_prefs.Denoise_Col
+                    )
 
                 if viewlayer_full.get(f"{view_layer}Data"):
                     datatemp = sorting_data(viewlayer_full[f"{view_layer}Data"][:])
                     for input in datatemp:
-                        CompositorHelper.add_slot(FO_RGB_node, f"{input}")
+                        self.registry.add_slot(FO_RGB_node, f"{input}")
                     self._create_auxiliary_nodes(view_layer, viewlayer_full)
 
                 vector_sockets = viewlayer_full.get(f"{view_layer}Vector", [])
                 if vector_sockets:
-                    create_vector_conversion_nodes(self.tree, view_layer, vector_sockets)
+                    create_vector_conversion_nodes(self.registry, view_layer, vector_sockets)
 
                 if viewlayer_full.get(f"{view_layer}Crypto"):
                     for input in viewlayer_full[f"{view_layer}Crypto"]:
-                        CompositorHelper.add_slot(FO_RGB_node, f"{input}")
+                        self.registry.add_slot(FO_RGB_node, f"{input}")
     
     def _create_data_nodes(self, view_layer, viewlayer_full):
         """Create DATA output nodes and auxiliary nodes"""
         data_codec = "ZIPS" if not self.scene.IDS_AdvMode else self.scene.IDS_DATACompression
-        FO_DATA_node = create_output_file_node(self.tree, view_layer, OUTPUT_SUFFIX_DATA, LABEL_SUFFIX_DATA, "32", data_codec)
-        CompositorHelper.set_output_path(FO_DATA_node, PathManager().create_final_path(view_layer, "DATA"))
-        CompositorHelper.add_slot(FO_DATA_node, "Image")
+        FO_DATA_node = create_output_file_node(self.registry, view_layer, OUTPUT_SUFFIX_DATA, LABEL_SUFFIX_DATA, "32", data_codec)
+        self.registry.set_output_path(FO_DATA_node, PathManager().create_final_path(view_layer, "DATA"))
+        self.registry.add_slot(FO_DATA_node, "Image")
         datatemp = sorting_data(viewlayer_full.get(f"{view_layer}Data", [])[:])
         for input in datatemp:
-            CompositorHelper.add_slot(FO_DATA_node, f"{input}")
+            self.registry.add_slot(FO_DATA_node, f"{input}")
         self._create_auxiliary_nodes(view_layer, viewlayer_full)
         # Add Cryptomatte slots when separate crypto output is disabled
         if not self.scene.IDS_SepCryptO and viewlayer_full.get(f"{view_layer}Crypto"):
             for input in viewlayer_full[f"{view_layer}Crypto"]:
-                CompositorHelper.add_slot(FO_DATA_node, f"{input}")
+                self.registry.add_slot(FO_DATA_node, f"{input}")
         return FO_DATA_node
 
     def _create_deep_output_node(self, view_layer):
         """Create alpha-only Deep EXR output node for a regular view layer."""
         fo_deep_node = create_output_file_node(
-            self.tree,
+            self.registry,
             view_layer,
             OUTPUT_SUFFIX_DEEP,
             LABEL_SUFFIX_DEEP,
@@ -461,29 +478,25 @@ class TreeBuilder:
             "ZIPS",
         )
         configure_deep_output_node(fo_deep_node)
-        CompositorHelper.set_output_path(
+        self.registry.set_output_path(
             fo_deep_node, PathManager().create_final_path(view_layer, "Deep")
         )
-        fo_deep_node.inputs.clear()
-        CompositorHelper.add_slot(fo_deep_node, "alpha")
+        self.registry.add_slot(fo_deep_node, "alpha")
         return fo_deep_node
     
     def _create_auxiliary_nodes(self, view_layer, viewlayer_full):
         """Create Normalize and Vector conversion nodes"""
         if self.scene.IDS_ArtDepth == True:
-            norm = self.tree.nodes.new("CompositorNodeNormalize")
-            norm.name = f"{view_layer}--Denoising Depth_Normalize"
+            norm = self.registry.ensure(view_layer, "Denoising Depth_Normalize", "CompositorNodeNormalize")
             norm.label = f"{view_layer}_Denoising Depth_Normalize"
             norm.hide = True
             norm.location = 660, 0
         if "Vector" in viewlayer_full.get(f"{view_layer}Data", []):
-            vin = self.tree.nodes.new("CompositorNodeSeparateColor")
-            vin.name = f"{view_layer}--Vector_VectorIn"
+            vin = self.registry.ensure(view_layer, "Vector_VectorIn", "CompositorNodeSeparateColor")
             vin.label = f"{view_layer}_Vector_VECTORIN"
             vin.hide = True
             vin.location = 550, 0
-            vout = self.tree.nodes.new("CompositorNodeCombineColor")
-            vout.name = f"{view_layer}--Vector_VectorOut"
+            vout = self.registry.ensure(view_layer, "Vector_VectorOut", "CompositorNodeCombineColor")
             vout.label = f"{view_layer}_Vector_VECTOROUT"
             vout.hide = True
             vout.location = 780, 0
@@ -492,11 +505,11 @@ class TreeBuilder:
         """Create Cryptomatte output nodes"""
         if self.scene.IDS_SepCryptO is True:
             crypto_codec = "ZIPS" if not self.scene.IDS_AdvMode else self.scene.IDS_CryptoCompression
-            FO_Crypto_node = create_output_file_node(self.tree, view_layer, OUTPUT_SUFFIX_CRYPTO, LABEL_SUFFIX_CRYPTO, "32", crypto_codec)
-            CompositorHelper.set_output_path(FO_Crypto_node, PathManager().create_final_path(view_layer, "Cryptomatte"))
-            CompositorHelper.add_slot(FO_Crypto_node, "Image")
+            FO_Crypto_node = create_output_file_node(self.registry, view_layer, OUTPUT_SUFFIX_CRYPTO, LABEL_SUFFIX_CRYPTO, "32", crypto_codec)
+            self.registry.set_output_path(FO_Crypto_node, PathManager().create_final_path(view_layer, "Cryptomatte"))
+            self.registry.add_slot(FO_Crypto_node, "Image")
             for input in viewlayer_full[f"{view_layer}Crypto"]:
-                CompositorHelper.add_slot(FO_Crypto_node, f"{input}")
+                self.registry.add_slot(FO_Crypto_node, f"{input}")
     
     def build_all_adv(self):
         """Create compositor nodes for all view layers in advanced mode.
@@ -510,10 +523,11 @@ class TreeBuilder:
         addon_prefs = get_addon_prefs()
         viewlayer_full, viewlayers = PassSorter().sort()
         
-        if self.scene.IDS_DelNodE is True:
-            for node in self.tree.nodes:
+        if self.scene.IDS_DelNodE:
+            for node in list(self.tree.nodes):
                 if node.type != "R_LAYERS":
                     self.tree.nodes.remove(node)
+        self.registry = NodeRegistry(self.tree)
 
         for view_layer in viewlayers:
             for node in self.tree.nodes:
@@ -531,23 +545,23 @@ class TreeBuilder:
         """Build nodes for regular view layers in advanced mode"""
         # Create RGBA output node
         FO_RGB_node = create_output_file_node(
-            self.tree, view_layer, OUTPUT_SUFFIX_RGBA, LABEL_SUFFIX_RGBA, "16",
+            self.registry, view_layer, OUTPUT_SUFFIX_RGBA, LABEL_SUFFIX_RGBA, "16",
             self.scene.IDS_RGBACompression
         )
-        CompositorHelper.set_output_path(
+        self.registry.set_output_path(
             FO_RGB_node,
             PathManager().create_final_path(view_layer, "RGBA"),
         )
         for input in viewlayer_full[f"{view_layer}Color"]:
-            CompositorHelper.add_slot(FO_RGB_node, f"{input}")
+            self.registry.add_slot(FO_RGB_node, f"{input}")
         if is_deep_enabled(self.scene, view_layer):
             self._create_deep_output_node(view_layer)
 
         # Create denoise nodes if enabled
         if self.scene.IDS_UsedN is True and self.scene.render.engine == "CYCLES":
             color_sockets = viewlayer_full.get(f"{view_layer}Color", [])
-            create_denoise_nodes(
-                self.tree, view_layer, color_sockets,
+            self.denoise_nodes[view_layer] = create_denoise_nodes(
+                self.registry, view_layer, color_sockets,
                 self.material_aovs, addon_prefs.Denoise_Col
             )
 
@@ -555,14 +569,14 @@ class TreeBuilder:
         if self.scene.IDS_UseAdvCrypto is True and viewlayer_full.get(f"{view_layer}Crypto"):
             if self.scene.IDS_SepCryptO is True:
                 FO_Crypto_node = create_output_file_node(
-                    self.tree, view_layer, OUTPUT_SUFFIX_CRYPTO, LABEL_SUFFIX_CRYPTO, "32",
+                    self.registry, view_layer, OUTPUT_SUFFIX_CRYPTO, LABEL_SUFFIX_CRYPTO, "32",
                     self.scene.IDS_CryptoCompression
                 )
                 base_path = PathManager().create_final_path(view_layer, "Cryptomatte")
-                CompositorHelper.set_output_path(FO_Crypto_node, base_path.replace(DATA_LAYER_PREFIX, ""))
-                CompositorHelper.add_slot(FO_Crypto_node, "Image")
+                self.registry.set_output_path(FO_Crypto_node, base_path.replace(DATA_LAYER_PREFIX, ""))
+                self.registry.add_slot(FO_Crypto_node, "Image")
                 for input in viewlayer_full[f"{view_layer}Crypto"]:
-                    CompositorHelper.add_slot(FO_Crypto_node, f"{input}")
+                    self.registry.add_slot(FO_Crypto_node, f"{input}")
     
     def _build_adv_data_layer(self, view_layer, viewlayer_full, addon_prefs):
         """Build nodes for DATA and -_-exP_ layers in advanced mode"""
@@ -572,19 +586,18 @@ class TreeBuilder:
             viewlayer_full.get(f"{view_layer}Crypto") and not self.scene.IDS_SepCryptO
         ):
             FO_DATA_node = create_output_file_node(
-                self.tree, view_layer, OUTPUT_SUFFIX_DATA, LABEL_SUFFIX_DATA, "32",
+                self.registry, view_layer, OUTPUT_SUFFIX_DATA, LABEL_SUFFIX_DATA, "32",
                 self.scene.IDS_DATACompression
             )
             base_path = PathManager().create_final_path(view_layer, "DATA")
-            CompositorHelper.set_output_path(FO_DATA_node, base_path.replace(DATA_LAYER_PREFIX, ""))
-            CompositorHelper.add_slot(FO_DATA_node, "Image")
+            self.registry.set_output_path(FO_DATA_node, base_path.replace(DATA_LAYER_PREFIX, ""))
+            self.registry.add_slot(FO_DATA_node, "Image")
             datatemp = sorting_data(viewlayer_full[f"{view_layer}Data"][:])
             for input in datatemp:
-                CompositorHelper.add_slot(FO_DATA_node, f"{input}")
+                self.registry.add_slot(FO_DATA_node, f"{input}")
 
             if self.scene.IDS_ArtDepth == True:
-                Normalize_node = self.tree.nodes.new("CompositorNodeNormalize")
-                Normalize_node.name = f"{view_layer}--Denoising Depth_Normalize"
+                Normalize_node = self.registry.ensure(view_layer, "Denoising Depth_Normalize", "CompositorNodeNormalize")
                 Normalize_node.label = f"{view_layer}_Denoising Depth_Normalize"
                 Normalize_node.hide = True
                 Normalize_node.location = 660, 0
@@ -598,8 +611,7 @@ class TreeBuilder:
                 }
                 and "Depth_AA$$aoP" in viewlayer_full[f"{view_layer}Data"]
             ):
-                FakeDeep_node = self.tree.nodes.new(BlenderCompat.math_node_id)
-                FakeDeep_node.name = f"{view_layer}--Depth_AA_Re"
+                FakeDeep_node = self.registry.ensure(view_layer, "Depth_AA_Re", BlenderCompat.math_node_id)
                 FakeDeep_node.label = f"{view_layer}_Depth_AA_Re"
                 FakeDeep_node.operation = "DIVIDE"
                 FakeDeep_node.inputs[0].default_value = 1
@@ -607,13 +619,11 @@ class TreeBuilder:
                 FakeDeep_node.location = 660, 0
 
             if "Vector" in viewlayer_full.get(f"{view_layer}Data", []):
-                Vector_Con_node = self.tree.nodes.new("CompositorNodeSeparateColor")
-                Vector_Con_node.name = f"{view_layer}--Vector_VectorIn"
+                Vector_Con_node = self.registry.ensure(view_layer, "Vector_VectorIn", "CompositorNodeSeparateColor")
                 Vector_Con_node.label = f"{view_layer}_Vector_VECTORIN"
                 Vector_Con_node.hide = True
                 Vector_Con_node.location = 550, 0
-                Vector_Con_node = self.tree.nodes.new("CompositorNodeCombineColor")
-                Vector_Con_node.name = f"{view_layer}--Vector_VectorOut"
+                Vector_Con_node = self.registry.ensure(view_layer, "Vector_VectorOut", "CompositorNodeCombineColor")
                 Vector_Con_node.label = f"{view_layer}_Vector_VECTOROUT"
                 Vector_Con_node.hide = True
                 Vector_Con_node.location = 780, 0
@@ -621,23 +631,23 @@ class TreeBuilder:
         # Create vector conversion nodes
         vector_sockets = viewlayer_full.get(f"{view_layer}Vector", [])
         if vector_sockets:
-            create_vector_conversion_nodes(self.tree, view_layer, vector_sockets)
+            create_vector_conversion_nodes(self.registry, view_layer, vector_sockets)
 
         # Create Cryptomatte output for non-advanced crypto mode
         if self.scene.IDS_SepCryptO is True:
             if self.scene.IDS_UseAdvCrypto is False and viewlayer_full.get(f"{view_layer}Crypto"):
                 FO_Crypto_node = create_output_file_node(
-                    self.tree, view_layer, OUTPUT_SUFFIX_CRYPTO, LABEL_SUFFIX_CRYPTO, "32",
+                    self.registry, view_layer, OUTPUT_SUFFIX_CRYPTO, LABEL_SUFFIX_CRYPTO, "32",
                     self.scene.IDS_CryptoCompression
                 )
                 base_path = PathManager().create_final_path(view_layer, "Cryptomatte")
-                CompositorHelper.set_output_path(FO_Crypto_node, base_path.replace(DATA_LAYER_PREFIX, ""))
-                CompositorHelper.add_slot(FO_Crypto_node, "Image")
+                self.registry.set_output_path(FO_Crypto_node, base_path.replace(DATA_LAYER_PREFIX, ""))
+                self.registry.add_slot(FO_Crypto_node, "Image")
                 for input in viewlayer_full[f"{view_layer}Crypto"]:
-                    CompositorHelper.add_slot(FO_Crypto_node, f"{input}")
+                    self.registry.add_slot(FO_Crypto_node, f"{input}")
         elif FO_DATA_node:
             for input in viewlayer_full.get(f"{view_layer}Crypto", []):
-                CompositorHelper.add_slot(FO_DATA_node, f"{input}")
+                self.registry.add_slot(FO_DATA_node, f"{input}")
     
     def build_current_adv(self):
         """Create compositor nodes for current view layer in advanced mode.
@@ -649,10 +659,7 @@ class TreeBuilder:
         viewlayer_full, viewlayers = PassSorter().sort()
         view_layer = bpy.context.view_layer.name
 
-        # Remove existing nodes for this view layer
-        for node in self.tree.nodes:
-            if node.type != "R_LAYERS" and node.name[: node.name.rfind("--")] == view_layer:
-                self.tree.nodes.remove(node)
+        self._prepare_current(view_layer, viewlayer_full)
 
         for node in self.tree.nodes:
             if node.type == "R_LAYERS" and node.layer == view_layer:
@@ -675,39 +682,13 @@ class NodeConnector:
         self.addon_prefs = get_addon_prefs()
         self.node_tree = CompositorHelper.get_node_tree(self.scene)
     
-    def _collect_denoise_nodes(self, node_tree, viewlayers):
-        """Collect and group denoise nodes by view layer.
-        
-        Args:
-            node_tree: The compositor node tree
-            viewlayers: List of view layer names to collect denoise nodes for
-            
-        Returns:
-            dict: Mapping of view_layer name -> list of denoise pass names
-        """
-        denoise_nodes_all = []
-        denoise_nodes = {}
-        
-        # Collect all denoise nodes
-        for node in node_tree.nodes:
-            if node.type == "DENOISE":
-                denoise_nodes_all.append(node.name)
-        
-        # Group by view layer
-        for view_layer in viewlayers:
-            passes = []
-            for node in denoise_nodes_all:
-                if view_layer == node[: node.rfind(NODE_NAME_SEPARATOR)]:
-                    passes.append(extract_string_between_patterns(node, NODE_NAME_SEPARATOR, "_Dn"))
-            denoise_nodes[view_layer] = passes
-        
-        return denoise_nodes
-    
     def connect_all(self):
         """Connect all compositor nodes for all view layers."""
-        viewlayer_full, viewlayers = TreeBuilder(self.scene).build_all()
+        builder = TreeBuilder(self.scene)
+        viewlayer_full, viewlayers = builder.build_all()
         node_tree = CompositorHelper.get_node_tree(self.scene)
-        denoise_nodes = self._collect_denoise_nodes(node_tree, viewlayers)
+        self.layers = builder.registry.layers
+        denoise_nodes = builder.denoise_nodes
 
         if self.scene.IDS_ConfIg == "OPTION2" and self.scene.IDS_AdvMode is False:
             self._connect_all_in_one(node_tree, viewlayer_full, viewlayers, denoise_nodes)
@@ -727,9 +708,11 @@ class NodeConnector:
     def connect_current(self):
         """Connect compositor nodes for current view layer only."""
         view_layer = bpy.context.view_layer.name
-        viewlayer_full, viewlayers = TreeBuilder(self.scene).build_current()
+        builder = TreeBuilder(self.scene)
+        viewlayer_full, viewlayers = builder.build_current()
         node_tree = CompositorHelper.get_node_tree(self.scene)
-        denoise_nodes = self._collect_denoise_nodes(node_tree, [view_layer])
+        self.layers = builder.registry.layers
+        denoise_nodes = builder.denoise_nodes
 
         if self.scene.IDS_ConfIg == "OPTION2" and self.scene.IDS_AdvMode is False:
             self._connect_current_all_in_one(node_tree, viewlayer_full, view_layer, denoise_nodes)
@@ -738,16 +721,17 @@ class NodeConnector:
     
     def _connect_current_all_in_one(self, node_tree, viewlayer_full, view_layer, denoise_nodes):
         """Connect current view layer nodes for Config 2: All in one file"""
-        output_node = f"{view_layer}{NODE_NAME_SEPARATOR}{OUTPUT_SUFFIX_ALL}"
+        nodes = self.layers[view_layer]
+        output_node = OUTPUT_SUFFIX_ALL
         
         # Connect denoise passes
-        connect_denoise_passes(node_tree, view_layer, denoise_nodes[view_layer], output_node)
+        connect_denoise_passes(node_tree, nodes, denoise_nodes[view_layer], output_node)
         
         # Connect non-denoise color passes
         for node in set(viewlayer_full[f"{view_layer}Color"]) - set(denoise_nodes[view_layer]):
             node_tree.links.new(
-                node_tree.nodes[f"{view_layer}"].outputs[f"{node}"],
-                node_tree.nodes[output_node].inputs[f"{node}"],
+                nodes["render"].outputs[f"{node}"],
+                nodes[output_node].inputs[f"{node}"],
             )
 
         self._connect_deep_alpha(node_tree, view_layer)
@@ -756,14 +740,14 @@ class NodeConnector:
         if viewlayer_full[f"{view_layer}Crypto"] or viewlayer_full[f"{view_layer}Data"]:
             for node in viewlayer_full[f"{view_layer}Crypto"]:
                 node_tree.links.new(
-                    node_tree.nodes[f"{view_layer}"].outputs[f"{node}"],
-                    node_tree.nodes[output_node].inputs[f"{node}"],
+                    nodes["render"].outputs[f"{node}"],
+                    nodes[output_node].inputs[f"{node}"],
                 )
             for node in set(viewlayer_full[f"{view_layer}Data"]) - set(viewlayer_full[f"{view_layer}Vector"]):
                 if node != "Vector" and node != "Denoising Depth":
                     node_tree.links.new(
-                        node_tree.nodes[f"{view_layer}"].outputs[f"{node}"],
-                        node_tree.nodes[output_node].inputs[f"{node}"],
+                        nodes["render"].outputs[f"{node}"],
+                        nodes[output_node].inputs[f"{node}"],
                     )
                 elif node == "Vector":
                     self._connect_vector_pass(node_tree, view_layer, output_node)
@@ -773,21 +757,22 @@ class NodeConnector:
         # Connect vector passes (Normal, Position)
         if viewlayer_full[f"{view_layer}Vector"]:
             for node in viewlayer_full[f"{view_layer}Vector"]:
-                connect_vector_nodes(node_tree, view_layer, node, output_node)
+                connect_vector_nodes(node_tree, nodes, node, output_node)
     
     def _connect_current_separate(self, node_tree, viewlayer_full, view_layer, denoise_nodes):
         """Connect current view layer nodes for Config 1: Separate RGBA and DATA files"""
-        rgba_output = f"{view_layer}{NODE_NAME_SEPARATOR}{OUTPUT_SUFFIX_RGBA}"
-        data_output = f"{view_layer}{NODE_NAME_SEPARATOR}{OUTPUT_SUFFIX_DATA}"
+        nodes = self.layers[view_layer]
+        rgba_output = OUTPUT_SUFFIX_RGBA
+        data_output = OUTPUT_SUFFIX_DATA
         
         # Connect denoise passes to RGBA
-        connect_denoise_passes(node_tree, view_layer, denoise_nodes[view_layer], rgba_output)
+        connect_denoise_passes(node_tree, nodes, denoise_nodes[view_layer], rgba_output)
         
         # Connect non-denoise color passes to RGBA
         for node in set(viewlayer_full[f"{view_layer}Color"]) - set(denoise_nodes[view_layer]):
             node_tree.links.new(
-                node_tree.nodes[f"{view_layer}"].outputs[f"{node}"],
-                node_tree.nodes[rgba_output].inputs[f"{node}"],
+                nodes["render"].outputs[f"{node}"],
+                nodes[rgba_output].inputs[f"{node}"],
             )
 
         self._connect_deep_alpha(node_tree, view_layer)
@@ -798,14 +783,14 @@ class NodeConnector:
             and not self.scene.IDS_SepCryptO
         ) or viewlayer_full.get(f"{view_layer}Data"):
             node_tree.links.new(
-                node_tree.nodes[f"{view_layer}"].outputs["Image"],
-                node_tree.nodes[data_output].inputs["Image"],
+                nodes["render"].outputs["Image"],
+                nodes[data_output].inputs["Image"],
             )
             for node in set(viewlayer_full[f"{view_layer}Data"]) - set(viewlayer_full[f"{view_layer}Vector"]):
                 if node != "Vector" and node != "Denoising Depth":
                     node_tree.links.new(
-                        node_tree.nodes[f"{view_layer}"].outputs[f"{node}"],
-                        node_tree.nodes[data_output].inputs[f"{node}"],
+                        nodes["render"].outputs[f"{node}"],
+                        nodes[data_output].inputs[f"{node}"],
                     )
                 elif node == "Vector":
                     self._connect_vector_pass(node_tree, view_layer, data_output)
@@ -815,29 +800,29 @@ class NodeConnector:
         # Connect vector passes (Normal, Position)
         if viewlayer_full[f"{view_layer}Vector"]:
             for node in viewlayer_full[f"{view_layer}Vector"]:
-                connect_vector_nodes(node_tree, view_layer, node, data_output)
+                connect_vector_nodes(node_tree, nodes, node, data_output)
         
         # Connect Cryptomatte passes
         if viewlayer_full.get(f"{view_layer}Crypto"):
             for node in viewlayer_full[f"{view_layer}Crypto"]:
                 if self.scene.IDS_SepCryptO is False:
                     node_tree.links.new(
-                        node_tree.nodes[f"{view_layer}"].outputs["Image"],
-                        node_tree.nodes[data_output].inputs["Image"],
+                        nodes["render"].outputs["Image"],
+                        nodes[data_output].inputs["Image"],
                     )
                     node_tree.links.new(
-                        node_tree.nodes[f"{view_layer}"].outputs[f"{node}"],
-                        node_tree.nodes[data_output].inputs[f"{node}"],
+                        nodes["render"].outputs[f"{node}"],
+                        nodes[data_output].inputs[f"{node}"],
                     )
                 else:
-                    crypto_output = f"{view_layer}{NODE_NAME_SEPARATOR}{OUTPUT_SUFFIX_CRYPTO}"
+                    crypto_output = OUTPUT_SUFFIX_CRYPTO
                     node_tree.links.new(
-                        node_tree.nodes[f"{view_layer}"].outputs["Image"],
-                        node_tree.nodes[crypto_output].inputs["Image"],
+                        nodes["render"].outputs["Image"],
+                        nodes[crypto_output].inputs["Image"],
                     )
                     node_tree.links.new(
-                        node_tree.nodes[f"{view_layer}"].outputs[f"{node}"],
-                        node_tree.nodes[crypto_output].inputs[f"{node}"],
+                        nodes["render"].outputs[f"{node}"],
+                        nodes[crypto_output].inputs[f"{node}"],
                     )
     
     def connect_all_adv(self):
@@ -848,9 +833,11 @@ class NodeConnector:
         - IDS_UseAdvCrypto handling for Cryptomatte
         - Deep_From_Image_z connection for fake depth
         """
-        viewlayer_full, viewlayers = TreeBuilder(self.scene).build_all_adv()
+        builder = TreeBuilder(self.scene)
+        viewlayer_full, viewlayers = builder.build_all_adv()
         node_tree = CompositorHelper.get_node_tree(self.scene)
-        denoise_nodes = self._collect_denoise_nodes(node_tree, viewlayers)
+        self.layers = builder.registry.layers
+        denoise_nodes = builder.denoise_nodes
 
         for view_layer in viewlayers:
             if not is_data_layer(view_layer):
@@ -860,16 +847,17 @@ class NodeConnector:
     
     def _connect_adv_regular_layer(self, node_tree, view_layer, viewlayer_full, denoise_nodes):
         """Connect regular view layer nodes in advanced mode"""
-        rgba_output = f"{view_layer}{NODE_NAME_SEPARATOR}{OUTPUT_SUFFIX_RGBA}"
+        nodes = self.layers[view_layer]
+        rgba_output = OUTPUT_SUFFIX_RGBA
         
         # Connect denoise passes
-        connect_denoise_passes(node_tree, view_layer, denoise_nodes[view_layer], rgba_output)
+        connect_denoise_passes(node_tree, nodes, denoise_nodes[view_layer], rgba_output)
         
         # Connect non-denoise color passes
         for node in set(viewlayer_full[f"{view_layer}Color"]) - set(denoise_nodes[view_layer]):
             node_tree.links.new(
-                node_tree.nodes[f"{view_layer}"].outputs[f"{node}"],
-                node_tree.nodes[rgba_output].inputs[f"{node}"],
+                nodes["render"].outputs[f"{node}"],
+                nodes[rgba_output].inputs[f"{node}"],
             )
 
         self._connect_deep_alpha(node_tree, view_layer)
@@ -880,34 +868,35 @@ class NodeConnector:
             and self.scene.IDS_UseAdvCrypto is True
             and viewlayer_full.get(f"{view_layer}Crypto")
         ):
-            crypto_output = f"{view_layer}{NODE_NAME_SEPARATOR}{OUTPUT_SUFFIX_CRYPTO}"
+            crypto_output = OUTPUT_SUFFIX_CRYPTO
             for node in viewlayer_full[f"{view_layer}Crypto"]:
                 node_tree.links.new(
-                    node_tree.nodes[f"{view_layer}"].outputs["Image"],
-                    node_tree.nodes[crypto_output].inputs["Image"],
+                    nodes["render"].outputs["Image"],
+                    nodes[crypto_output].inputs["Image"],
                 )
                 node_tree.links.new(
-                    node_tree.nodes[f"{view_layer}"].outputs[f"{node}"],
-                    node_tree.nodes[crypto_output].inputs[f"{node}"],
+                    nodes["render"].outputs[f"{node}"],
+                    nodes[crypto_output].inputs[f"{node}"],
                 )
     
     def _connect_adv_data_layer(self, node_tree, view_layer, viewlayer_full):
         """Connect DATA and -_-exP_ layer nodes in advanced mode"""
-        data_output = f"{view_layer}{NODE_NAME_SEPARATOR}{OUTPUT_SUFFIX_DATA}"
+        nodes = self.layers[view_layer]
+        data_output = OUTPUT_SUFFIX_DATA
         
         if (
             viewlayer_full.get(f"{view_layer}Crypto")
             and not self.scene.IDS_SepCryptO
         ) or viewlayer_full.get(f"{view_layer}Data"):
             node_tree.links.new(
-                node_tree.nodes[f"{view_layer}"].outputs["Image"],
-                node_tree.nodes[data_output].inputs["Image"],
+                nodes["render"].outputs["Image"],
+                nodes[data_output].inputs["Image"],
             )
             for node in set(viewlayer_full[f"{view_layer}Data"]) - set(viewlayer_full[f"{view_layer}Vector"]):
                 if node != "Vector" and node != "Denoising Depth" and node != "Deep_From_Image_z":
                     node_tree.links.new(
-                        node_tree.nodes[f"{view_layer}"].outputs[f"{node}"],
-                        node_tree.nodes[data_output].inputs[f"{node}"],
+                        nodes["render"].outputs[f"{node}"],
+                        nodes[data_output].inputs[f"{node}"],
                     )
                 elif node == "Vector":
                     self._connect_vector_pass(node_tree, view_layer, data_output)
@@ -916,40 +905,40 @@ class NodeConnector:
                 elif node == "Deep_From_Image_z":
                     # Connect Fake Deep node for depth antialiasing
                     node_tree.links.new(
-                        node_tree.nodes[f"{view_layer}"].outputs["Depth_AA$$aoP"],
-                        node_tree.nodes[f"{view_layer}--Depth_AA_Re"].inputs[1],
+                        nodes["render"].outputs["Depth_AA$$aoP"],
+                        nodes["Depth_AA_Re"].inputs[1],
                     )
                     node_tree.links.new(
-                        node_tree.nodes[f"{view_layer}--Depth_AA_Re"].outputs["Value"],
-                        node_tree.nodes[data_output].inputs["Deep_From_Image_z"],
+                        nodes["Depth_AA_Re"].outputs["Value"],
+                        nodes[data_output].inputs["Deep_From_Image_z"],
                     )
         
         # Connect vector passes (Normal, Position)
         if viewlayer_full[f"{view_layer}Vector"]:
             for node in viewlayer_full[f"{view_layer}Vector"]:
-                connect_vector_nodes(node_tree, view_layer, node, data_output)
+                connect_vector_nodes(node_tree, nodes, node, data_output)
         
         # Connect Cryptomatte passes
         if viewlayer_full.get(f"{view_layer}Crypto"):
             for node in viewlayer_full[f"{view_layer}Crypto"]:
                 if self.scene.IDS_SepCryptO is False:
                     node_tree.links.new(
-                        node_tree.nodes[f"{view_layer}"].outputs["Image"],
-                        node_tree.nodes[data_output].inputs["Image"],
+                        nodes["render"].outputs["Image"],
+                        nodes[data_output].inputs["Image"],
                     )
                     node_tree.links.new(
-                        node_tree.nodes[f"{view_layer}"].outputs[f"{node}"],
-                        node_tree.nodes[data_output].inputs[f"{node}"],
+                        nodes["render"].outputs[f"{node}"],
+                        nodes[data_output].inputs[f"{node}"],
                     )
                 elif self.scene.IDS_UseAdvCrypto is False:
-                    crypto_output = f"{view_layer}{NODE_NAME_SEPARATOR}{OUTPUT_SUFFIX_CRYPTO}"
+                    crypto_output = OUTPUT_SUFFIX_CRYPTO
                     node_tree.links.new(
-                        node_tree.nodes[f"{view_layer}"].outputs["Image"],
-                        node_tree.nodes[crypto_output].inputs["Image"],
+                        nodes["render"].outputs["Image"],
+                        nodes[crypto_output].inputs["Image"],
                     )
                     node_tree.links.new(
-                        node_tree.nodes[f"{view_layer}"].outputs[f"{node}"],
-                        node_tree.nodes[crypto_output].inputs[f"{node}"],
+                        nodes["render"].outputs[f"{node}"],
+                        nodes[crypto_output].inputs[f"{node}"],
                     )
     
     def connect_current_adv(self):
@@ -959,50 +948,51 @@ class NodeConnector:
         -_-exP_ handling and Deep_From_Image_z connections.
         """
         view_layer = bpy.context.view_layer.name
-        viewlayer_full, viewlayers = TreeBuilder(self.scene).build_current_adv()
+        builder = TreeBuilder(self.scene)
+        viewlayer_full, viewlayers = builder.build_current_adv()
         node_tree = CompositorHelper.get_node_tree(self.scene)
-        denoise_nodes = self._collect_denoise_nodes(node_tree, [view_layer])
+        self.layers = builder.registry.layers
+        denoise_nodes = builder.denoise_nodes
         
         if not is_data_layer(view_layer):
             self._connect_adv_regular_layer(node_tree, view_layer, viewlayer_full, denoise_nodes)
         else:
             self._connect_adv_data_layer(node_tree, view_layer, viewlayer_full)
     
-    @staticmethod
-    def _connect_vector_pass(node_tree, view_layer, output_node):
+    def _connect_vector_pass(self, node_tree, view_layer, output_node):
         """Helper to connect Vector pass through VectorIn/VectorOut nodes."""
-        nodes = node_tree.nodes
+        nodes = self.layers[view_layer]
         links = node_tree.links
-        links.new(nodes[f"{view_layer}"].outputs["Vector"], nodes[f"{view_layer}--Vector_VectorIn"].inputs["Image"])
-        links.new(nodes[f"{view_layer}--Vector_VectorOut"].outputs["Image"], nodes[output_node].inputs["Vector"])
-        links.new(nodes[f"{view_layer}--Vector_VectorIn"].outputs["Green"], nodes[f"{view_layer}--Vector_VectorOut"].inputs["Blue"])
-        links.new(nodes[f"{view_layer}--Vector_VectorIn"].outputs["Blue"], nodes[f"{view_layer}--Vector_VectorOut"].inputs["Red"])
-        links.new(nodes[f"{view_layer}--Vector_VectorIn"].outputs["Blue"], nodes[f"{view_layer}--Vector_VectorOut"].inputs["Alpha"])
-        links.new(nodes[f"{view_layer}--Vector_VectorIn"].outputs["Alpha"], nodes[f"{view_layer}--Vector_VectorOut"].inputs["Green"])
+        links.new(nodes["render"].outputs["Vector"], nodes["Vector_VectorIn"].inputs["Image"])
+        links.new(nodes["Vector_VectorOut"].outputs["Image"], nodes[output_node].inputs["Vector"])
+        links.new(nodes["Vector_VectorIn"].outputs["Green"], nodes["Vector_VectorOut"].inputs["Blue"])
+        links.new(nodes["Vector_VectorIn"].outputs["Blue"], nodes["Vector_VectorOut"].inputs["Red"])
+        links.new(nodes["Vector_VectorIn"].outputs["Blue"], nodes["Vector_VectorOut"].inputs["Alpha"])
+        links.new(nodes["Vector_VectorIn"].outputs["Alpha"], nodes["Vector_VectorOut"].inputs["Green"])
 
-    @staticmethod
-    def _connect_denoising_depth(node_tree, view_layer, output_node):
+    def _connect_denoising_depth(self, node_tree, view_layer, output_node):
         """Helper to connect Denoising Depth through Normalize node."""
-        nodes = node_tree.nodes
+        nodes = self.layers[view_layer]
         links = node_tree.links
-        normalize_node = f"{view_layer}--Denoising Depth_Normalize"
-        links.new(nodes[f"{view_layer}"].outputs["Denoising Depth"], nodes[normalize_node].inputs["Value"])
+        normalize_node = "Denoising Depth_Normalize"
+        links.new(nodes["render"].outputs["Denoising Depth"], nodes[normalize_node].inputs["Value"])
         links.new(nodes[normalize_node].outputs["Value"], nodes[output_node].inputs["Denoising Depth"])
 
     def _connect_deep_alpha(self, node_tree, view_layer):
         """Connect RenderLayer Alpha to Deep output node when enabled."""
+        nodes = self.layers[view_layer]
         if not is_deep_enabled(self.scene, view_layer):
             return
-        deep_output = f"{view_layer}{NODE_NAME_SEPARATOR}{OUTPUT_SUFFIX_DEEP}"
+        deep_output = OUTPUT_SUFFIX_DEEP
         if (
-            deep_output not in node_tree.nodes
-            or "alpha" not in node_tree.nodes[deep_output].inputs
-            or "Alpha" not in node_tree.nodes[view_layer].outputs
+            deep_output not in nodes
+            or "alpha" not in nodes[deep_output].inputs
+            or "Alpha" not in nodes["render"].outputs
         ):
             return
         node_tree.links.new(
-            node_tree.nodes[view_layer].outputs["Alpha"],
-            node_tree.nodes[deep_output].inputs["alpha"],
+            nodes["render"].outputs["Alpha"],
+            nodes[deep_output].inputs["alpha"],
         )
 
 
@@ -1037,8 +1027,9 @@ class NodeArranger:
         viewlayers_raw = [vl.name for vl in self.scene.view_layers]
         renderlayer_node_position = 0
         viewlayers = arrange_list(viewlayers_raw)
+        layers = NodeRegistry(self.node_tree).layers
         for view_layer in viewlayers:
-            node = self.node_tree.nodes.get(view_layer)
+            node = layers[view_layer].get("render")
             if node:
                 node.location = 0, renderlayer_node_position
                 spacing = BlenderCompat.node_spacing
@@ -1048,80 +1039,24 @@ class NodeArranger:
     
     def arrange_outputs(self):
         """Arrange output file nodes"""
-        viewlayers = [vl.name for vl in self.scene.view_layers]
-        RGBA_location_y = {}
-        RGBA_dimension_y = {}
-        DATA_location_y = {}
-        DATA_dimension_y = {}
-        VIEWLAYER_location_y = {}
-        
-        for view_layer in viewlayers:
-            for node in self.node_tree.nodes:
-                if node.type == "R_LAYERS" and node.layer == view_layer:
-                    VIEWLAYER_location_y[node.name] = node.location.y
-                    for node1 in self.node_tree.nodes:
-                        if (
-                            node1.type == "OUTPUT_FILE"
-                            and node1.name[: node1.name.rfind("--")] == node.layer
-                            and (OUTPUT_SUFFIX_RGBA in node1.name or OUTPUT_SUFFIX_ALL in node1.name)
-                        ):
-                            node1.location = 1200, node.location.y
-                            node1.width = 420
-                            RGBA_location_y[node1.name] = node1.location.y
-                            RGBA_dimension_y[node1.name] = (
-                                node1.dimensions.y * self.addon_prefs.Arrange_Scale_Param
-                            )
-        
-        for node in self.node_tree.nodes:
-            if node.type == "OUTPUT_FILE" and node.name.endswith(f"{NODE_NAME_SEPARATOR}{OUTPUT_SUFFIX_DEEP}"):
-                base_name = node.name[: node.name.rfind(NODE_NAME_SEPARATOR)]
-                rgba_key = base_name + NODE_NAME_SEPARATOR + OUTPUT_SUFFIX_RGBA
-                all_key = base_name + NODE_NAME_SEPARATOR + OUTPUT_SUFFIX_ALL
-                if rgba_key in RGBA_location_y:
-                    node.location = 1200 + DEEP_OUTPUT_X_OFFSET, RGBA_location_y[rgba_key]
-                elif all_key in RGBA_location_y:
-                    node.location = 1200 + DEEP_OUTPUT_X_OFFSET, RGBA_location_y[all_key]
-                else:
-                    node.location = 1200 + DEEP_OUTPUT_X_OFFSET, VIEWLAYER_location_y.get(base_name, 0)
-                node.width = 420
+        scale = self.addon_prefs.Arrange_Scale_Param
+        for nodes in NodeRegistry(self.node_tree).layers.values():
+            render = nodes.get("render")
+            if not render:
+                continue
+            y = render.location.y
+            for role in (OUTPUT_SUFFIX_RGBA, OUTPUT_SUFFIX_ALL, OUTPUT_SUFFIX_DATA, OUTPUT_SUFFIX_CRYPTO):
+                output = nodes.get(role)
+                if output:
+                    output.location = 1200, y
+                    output.width = 420
+                    gap = 20 if role == OUTPUT_SUFFIX_DATA else 20 * scale
+                    y -= output.dimensions.y * scale + gap
+            deep = nodes.get(OUTPUT_SUFFIX_DEEP)
+            if deep:
+                deep.location = 1200 + DEEP_OUTPUT_X_OFFSET, render.location.y
+                deep.width = 420
 
-        for node in self.node_tree.nodes:
-            if node.type == "OUTPUT_FILE" and OUTPUT_SUFFIX_DATA in node.name:
-                rgba_key = node.name[: node.name.rfind(NODE_NAME_SEPARATOR)] + NODE_NAME_SEPARATOR + OUTPUT_SUFFIX_RGBA
-                if rgba_key in RGBA_location_y:
-                    node.location = 1200, (
-                        RGBA_location_y[rgba_key]
-                        - RGBA_dimension_y[rgba_key]
-                        - 20 * self.addon_prefs.Arrange_Scale_Param
-                    )
-                else:
-                    vl_key = node.name[: node.name.rfind("--")]
-                    node.location = 1200, VIEWLAYER_location_y.get(vl_key, 0)
-                node.width = 420
-                DATA_location_y[node.name] = node.location.y
-                DATA_dimension_y[node.name] = (
-                    node.dimensions.y * self.addon_prefs.Arrange_Scale_Param
-                )
-        
-        for node in self.node_tree.nodes:
-            if node.type == "OUTPUT_FILE" and OUTPUT_SUFFIX_CRYPTO in node.name:
-                data_key = node.name[: node.name.rfind(NODE_NAME_SEPARATOR)] + NODE_NAME_SEPARATOR + OUTPUT_SUFFIX_DATA
-                rgba_key = node.name[: node.name.rfind(NODE_NAME_SEPARATOR)] + NODE_NAME_SEPARATOR + OUTPUT_SUFFIX_RGBA
-                if data_key in DATA_location_y:
-                    node.location = 1200, (
-                        DATA_location_y[data_key] - DATA_dimension_y[data_key] - 20
-                    )
-                elif rgba_key in RGBA_location_y:
-                    node.location = 1200, (
-                        RGBA_location_y[rgba_key]
-                        - RGBA_dimension_y[rgba_key]
-                        - 20 * self.addon_prefs.Arrange_Scale_Param
-                    )
-                else:
-                    vl_key = node.name[: node.name.rfind("--")]
-                    node.location = 1200, VIEWLAYER_location_y.get(vl_key, 0)
-                node.width = 420
-    
     def arrange_denoise(self):
         """Arrange denoise nodes"""
         viewlayers = [vl.name for vl in self.scene.view_layers]
@@ -1134,7 +1069,7 @@ class NodeArranger:
                     for node1 in self.node_tree.nodes:
                         if (
                             node1.type == "DENOISE"
-                            and node1.name[: node1.name.rfind("--")] == node.layer
+                            and identity(node1)[0] == node.layer
                         ):
                             node1.location = 600, (
                                 node.location.y - DN_location_y - DN_dimension_y
@@ -1164,7 +1099,7 @@ class NodeArranger:
     def _arrange_depth_aa_nodes(self, node_tree, render_node, view_layer, y_offset):
         """Arrange Depth_AA_Re math nodes."""
         for node in reversed(node_tree.nodes):
-            if node.name == f"{view_layer}{NODE_NAME_SEPARATOR}Depth_AA_Re":
+            if identity(node) == (view_layer, "Depth_AA_Re"):
                 node.location = 660, (
                     render_node.location.y
                     - render_node.dimensions.y * self.addon_prefs.Arrange_Scale_Param
@@ -1178,7 +1113,7 @@ class NodeArranger:
         """Arrange Separate/Combine Color nodes."""
         for sep_node in reversed(node_tree.nodes):
             if (
-                sep_node.name[: sep_node.name.rfind(NODE_NAME_SEPARATOR)] == render_node.layer
+                identity(sep_node)[0] == render_node.layer
                 and sep_node.type == "SEPARATE_COLOR"
             ):
                 sep_node.location = 550, (
@@ -1190,7 +1125,7 @@ class NodeArranger:
                 # Find matching Combine Color node
                 for comb_node in reversed(node_tree.nodes):
                     if (
-                        comb_node.name[: comb_node.name.rfind(NODE_NAME_SEPARATOR)] == render_node.layer
+                        identity(comb_node)[0] == render_node.layer
                         and comb_node.type == "COMBINE_COLOR"
                     ):
                         comb_node.location = 780, sep_node.location.y
@@ -1201,7 +1136,7 @@ class NodeArranger:
         """Arrange Separate/Combine XYZ and Math (Invert) nodes."""
         for sep_node in reversed(node_tree.nodes):
             if (
-                sep_node.name[: sep_node.name.rfind(NODE_NAME_SEPARATOR)] == render_node.layer
+                identity(sep_node)[0] == render_node.layer
                 and sep_node.type in ("SEPARATE_XYZ", "SEPXYZ")
             ):
                 sep_node.location = 500, (
@@ -1210,23 +1145,13 @@ class NodeArranger:
                     + sep_node.dimensions.y * self.addon_prefs.Arrange_Scale_Param
                     + y_offset
                 )
-                # Find matching Invert and Combine nodes
+                socket = identity(sep_node)[1].removesuffix("_Break")
                 for related_node in reversed(node_tree.nodes):
-                    if related_node.name[: related_node.name.rfind(NODE_NAME_SEPARATOR)] == render_node.layer:
-                        # Math Invert node
-                        if (
-                            related_node.type == "MATH"
-                            and extract_string_between_patterns(related_node.name, NODE_NAME_SEPARATOR, "_Inv")
-                            == extract_string_between_patterns(sep_node.name, NODE_NAME_SEPARATOR, "_Break")
-                        ):
-                            related_node.location = 660, sep_node.location.y
-                        # Combine XYZ node
-                        if (
-                            related_node.type in ("COMBINE_XYZ", "COMBXYZ")
-                            and extract_string_between_patterns(related_node.name, NODE_NAME_SEPARATOR, "_Combine")
-                            == extract_string_between_patterns(sep_node.name, NODE_NAME_SEPARATOR, "_Break")
-                        ):
-                            related_node.location = 820, sep_node.location.y
+                    key = identity(related_node)
+                    if key == (view_layer, f"{socket}_Inv"):
+                        related_node.location = 660, sep_node.location.y
+                    elif key == (view_layer, f"{socket}_Combine"):
+                        related_node.location = 820, sep_node.location.y
                 y_offset += (sep_node.dimensions.y + 20) * self.addon_prefs.Arrange_Scale_Param
         return y_offset
     
@@ -1234,7 +1159,7 @@ class NodeArranger:
         """Arrange Normalize nodes."""
         for node in reversed(node_tree.nodes):
             if (
-                node.name[: node.name.rfind(NODE_NAME_SEPARATOR)] == render_node.layer
+                identity(node)[0] == render_node.layer
                 and node.type == "NORMALIZE"
             ):
                 node.location = 660, (
@@ -1265,39 +1190,32 @@ class NodeArranger:
             
             view_layer = render_node.layer
             for child in self.node_tree.nodes:
-                if child.name.startswith(f"{view_layer}--"):
+                if child.type != "R_LAYERS" and identity(child)[0] == view_layer:
                     child.location = (child.location.x + x_offset, child.location.y + y_offset)
             
             y_position -= (render_node.dimensions.y + spacing) * self.addon_prefs.Arrange_Scale_Param
     
     def frame_data_layers(self):
         """Create frame for DATA layers"""
-        do = any(DATA_LAYER_PREFIX in node.name for node in self.node_tree.nodes)
+        do = any(v.name.startswith(DATA_LAYER_PREFIX) for v in self.scene.view_layers)
         
         if do:
+            label = f"Industrial AOV Connector DATA Layers{DATA_LAYER_PREFIX}"
+            frame = next((n for n in self.node_tree.nodes
+                          if n.type == "FRAME" and n.label == label), None)
+            if frame is None:
+                frame = self.node_tree.nodes.new("NodeFrame")
+                frame.name = "DataFramE"
+                frame.label = label
+                frame.use_custom_color = True
+                frame.color = (0.04, 0.04, 0.227)
             for node in self.node_tree.nodes:
-                if node.name == "DataFramE":
-                    self.node_tree.nodes.remove(node)
-            FrameNode = self.node_tree.nodes.new("NodeFrame")
-            FrameNode.name = "DataFramE"
-            FrameNode.label = f"Industrial AOV Connector DATA Layers{DATA_LAYER_PREFIX}"
-            FrameNode.use_custom_color = True
-            FrameNode.color = (0.04, 0.04, 0.227)
-            for node in self.node_tree.nodes:
-                if node.name.startswith(DATA_LAYER_PREFIX):
-                    node.parent = FrameNode
+                if (identity(node)[0] or "").startswith(DATA_LAYER_PREFIX) and node.parent != frame:
+                    node.parent = frame
     
     def rename_outputs(self):
         """Rename output slots to Nuke-compatible names"""
         for node in self.node_tree.nodes:
-            if node.type == "OUTPUT_FILE":
+            if node.type == "OUTPUT_FILE" and identity(node)[0] is not None:
                 for slot in CompositorHelper.get_slots(node):
-                    if slot.name != "Deep_From_Image_z":
-                        slot.name = slot.name.replace("Image", "rgba")
-                    slot.name = slot.name.replace("Combined", "RGBA")
-                    slot.name = slot.name.replace("$$aoP", "")
-                    if self.addon_prefs.Use_Old_Layer_Naming is False:
-                        slot.name = slot.name.replace("Position", "Pworld")
-                        if slot.name != "Artistic_Depth":
-                            slot.name = slot.name.replace("Depth", "z")
-                    slot.name = slot.name.replace("Denoising z", "Artistic_Depth")
+                    slot.name = output_slot_name(slot.name, self.addon_prefs.Use_Old_Layer_Naming)

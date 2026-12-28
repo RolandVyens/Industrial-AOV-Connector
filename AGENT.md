@@ -308,6 +308,7 @@ Stored in `core/preferences.py` as `IDS_AddonPrefs`:
 ### DATA Layer Operations (`operators/data_layer_ops.py`)
 | Operator ID | Purpose |
 |-------------|---------|
+| `viewlayer.setup_data_layers` | Manual DATA setup. Use current_only=True for the active pair. Never invoked by Cook. |
 | `viewlayer.makedatalayernew` | Create new empty DATA layer |
 | `viewlayer.makedatalayercopy` | Create DATA layer from current |
 | `viewlayer.convertdatalayer` | Convert current to DATA layer |
@@ -383,8 +384,8 @@ Both inherit from `IDS_PT_OutputPanel_Base` which contains all drawing logic.
 | Directory | Files |
 |-----------|-------|
 | Root | `__init__.py`, `constants.py`, `handy_functions.py`, `language_lib.py`, `sort_passes.py`, `path_modify_v2.py`, `renderpath_preset.py`, `asset.blend`, `blender_manifest.toml` |
-| `core/` | `__init__.py`, `node_builder.py`, `preferences.py`, `properties.py` |
-| `operators/` | `__init__.py`, `basic_ops.py`, `data_layer_ops.py`, `deep_ops.py`, `tree_ops.py` |
+| `core/` | `__init__.py`, `node_registry.py`, `node_builder.py`, `preferences.py`, `properties.py` |
+| `operators/` | `__init__.py`, `basic_ops.py`, `data_setup.py`, `data_layer_ops.py`, `deep_ops.py`, `tree_ops.py` |
 | `ui/` | `__init__.py`, `panels.py` |
 
 ### Files to Exclude
@@ -404,7 +405,7 @@ import zipfile
 import os
 
 source = r'path\to\Industrial-AOV-Connector'
-version = '5.3.0'  # Match blender_manifest.toml
+version = '6.0.1'  # Match blender_manifest.toml
 output_dir = r'E:\各类素材\blender_plugins\selfmade\Industrial-AOV-Connector'
 os.makedirs(output_dir, exist_ok=True)
 dest = os.path.join(output_dir, f'Industrial-AOV-Connector {version}.zip')
@@ -413,8 +414,8 @@ files_to_include = [
     '__init__.py', 'constants.py', 'handy_functions.py', 'language_lib.py',
     'sort_passes.py', 'path_modify_v2.py', 'renderpath_preset.py',
     'asset.blend', 'blender_manifest.toml',
-    'core/__init__.py', 'core/node_builder.py', 'core/preferences.py', 'core/properties.py',
-    'operators/__init__.py', 'operators/basic_ops.py', 'operators/data_layer_ops.py', 'operators/deep_ops.py', 'operators/tree_ops.py',
+    'core/__init__.py', 'core/node_builder.py', 'core/node_registry.py', 'core/preferences.py', 'core/properties.py',
+    'operators/__init__.py', 'operators/basic_ops.py', 'operators/data_setup.py', 'operators/data_layer_ops.py', 'operators/deep_ops.py', 'operators/tree_ops.py',
     'ui/__init__.py', 'ui/panels.py'
 ]
 

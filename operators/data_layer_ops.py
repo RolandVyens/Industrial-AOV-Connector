@@ -3,11 +3,11 @@
 """DATA layer operators for Industrial AOV Connector."""
 
 import bpy
-import os
 from bpy.types import Operator
 
-from ..handy_functions import extract_string_between_patterns, BlenderCompat
-from ..constants import DATA_LAYER_PREFIX, DATA_LAYER_SUFFIX
+from ..handy_functions import extract_string_between_patterns
+from ..core.node_builder import is_data_layer
+from .data_setup import configure_aovs, data_layer_name as _data_layer_name, load_material, setup_layers
 
 
 class IDS_OT_Make_DatalayerNew(Operator):
@@ -49,7 +49,7 @@ class IDS_OT_Make_DatalayerCopy(Operator):
         ):
             bpy.ops.scene.view_layer_add(type="COPY")  # (type='NEW','COPY','EMPTY')
             newlayer = bpy.context.view_layer
-            newlayer.name = f"-_-exP_{current_layer_name}_DATA"
+            newlayer.name = _data_layer_name(current_layer_name)
             self.report(
                 {"INFO"}, bpy.app.translations.pgettext("Copy DATA Layer Created")
             )
@@ -72,6 +72,56 @@ class IDS_OT_Make_DatalayerCopy(Operator):
                 {"INFO"}, bpy.app.translations.pgettext("Copy DATA Layer Created")
             )
 
+        return {"FINISHED"}
+
+
+class IDS_OT_Make_DatalayerAll(Operator):
+    bl_idname = "viewlayer.make_all_data_layers"
+    bl_label = "Create DATA Layers for All View Layers"
+    bl_description = "Copy each regular view layer to a DATA layer, skipping existing layers"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return context.window is not None and context.scene is not None and context.scene.is_editable
+
+    def execute(self, context):
+        layers = context.scene.view_layers
+        window = context.window
+        original = window.view_layer
+        sources = [layer for layer in layers if not is_data_layer(layer.name)]
+        created = []
+        translate = bpy.app.translations.pgettext
+        try:
+            for source in sources:
+                target = _data_layer_name(source.name)
+                if layers.get(target) is not None:
+                    continue
+                # Use Blender's native copy to carry over collection exclusions,
+                # passes, light groups and per-layer render settings.
+                window.view_layer = source
+                if "FINISHED" not in bpy.ops.scene.view_layer_add(type="COPY"):
+                    raise RuntimeError("View layer copy cancelled")
+                copy = window.view_layer
+                if copy == source:
+                    raise RuntimeError("No new view layer selected")
+                created.append(copy)
+                copy.name = target
+                if copy.name != target:
+                    raise RuntimeError("Unexpected view layer name")
+        except (RuntimeError, TypeError, ValueError) as error:
+            window.view_layer = original
+            for layer in reversed(created):
+                layers.remove(layer)
+            message = translate("Could not create DATA layer for {layer}").format(layer=source.name)
+            self.report({"ERROR"}, f"{message} ({error})")
+            return {"CANCELLED"}
+        finally:
+            if window.view_layer != original:
+                window.view_layer = original
+
+        message = translate("DATA layers created: {created}, already present: {skipped}")
+        self.report({"INFO"}, message.format(created=len(created), skipped=len(sources) - len(created)))
         return {"FINISHED"}
 
 
@@ -109,104 +159,32 @@ class IDS_OT_Override_DATAMaTadv(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        newlayer = bpy.context.view_layer
-        asset_path = BlenderCompat.asset_path
-        if bpy.context.scene.IDS_DataMatType == "Pure Diffuse Material":
-            if "override--exP" in bpy.data.materials:
-                newlayer.material_override = bpy.data.materials.get("override--exP")
-            else:
-                bpy.ops.wm.append(
-                    directory=asset_path + "/Material/", filename="override--exP"
-                )
-                newlayer.material_override = bpy.data.materials.get("override--exP")
-            self.report(
-                {"INFO"},
-                bpy.app.translations.pgettext(
-                    'Set override material to "override--exP" which is a diffuse Material with Pref'
-                ),
-            )
-            for aov in bpy.context.view_layer.aovs:
-                if aov.name[-5:] == "$$aoP":
-                    bpy.context.view_layer.aovs.remove(aov)
-
-        elif bpy.context.scene.IDS_DataMatType == "Antialias Depth Material":
-            if "Depth_AA--exP" in bpy.data.materials:
-                newlayer.material_override = bpy.data.materials.get("Depth_AA--exP")
-            else:
-                bpy.ops.wm.append(
-                    directory=asset_path + "/Material/", filename="Depth_AA--exP"
-                )
-                newlayer.material_override = bpy.data.materials.get("Depth_AA--exP")
-            for aov in bpy.context.view_layer.aovs:
-                if aov.name[-5:] == "$$aoP":
-                    bpy.context.view_layer.aovs.remove(aov)
-            AOV = bpy.context.view_layer.aovs.add()
-            AOV.name = "Depth_AA$$aoP"
-            AOV.type = "VALUE"
-
-            self.report(
-                {"INFO"},
-                bpy.app.translations.pgettext(
-                    'Set override material to "Depth_AA--exP" which outputs Antialias depth and Pref'
-                ),
-            )
-
-        elif bpy.context.scene.IDS_DataMatType == "Antialias Position Material":
-            if "Position_AA--exP" in bpy.data.materials:
-                newlayer.material_override = bpy.data.materials.get("Position_AA--exP")
-            else:
-                bpy.ops.wm.append(
-                    directory=asset_path + "/Material/", filename="Position_AA--exP"
-                )
-                newlayer.material_override = bpy.data.materials.get("Position_AA--exP")
-            self.report(
-                {"INFO"},
-                bpy.app.translations.pgettext(
-                    'Set override material to "Position_AA--exP" which outputs Antialias Pworld and Pref'
-                ),
-            )
-            for aov in bpy.context.view_layer.aovs:
-                if aov.name[-5:] == "$$aoP":
-                    bpy.context.view_layer.aovs.remove(aov)
-            AOV = bpy.context.view_layer.aovs.add()
-            AOV.name = "Position_AA$$aoP"
-            AOV.type = "COLOR"
-
-        elif bpy.context.scene.IDS_DataMatType == "Antialias Depth & Position Material":
-            if "PositionDepth_AA--exP" in bpy.data.materials:
-                newlayer.material_override = bpy.data.materials.get(
-                    "PositionDepth_AA--exP"
-                )
-            else:
-                bpy.ops.wm.append(
-                    directory=asset_path + "/Material/",
-                    filename="PositionDepth_AA--exP",
-                )
-                newlayer.material_override = bpy.data.materials.get(
-                    "PositionDepth_AA--exP"
-                )
-            self.report(
-                {"INFO"},
-                bpy.app.translations.pgettext(
-                    'Set override material to "PositionDepth_AA--exP" which outputs Antialias depth, Pworld and Pref'
-                ),
-            )
-            for aov in bpy.context.view_layer.aovs:
-                if aov.name[-5:] == "$$aoP":
-                    bpy.context.view_layer.aovs.remove(aov)
-            AOV = bpy.context.view_layer.aovs.add()
-            AOV.name = "Depth_AA$$aoP"
-            AOV.type = "VALUE"
-            AOV1 = bpy.context.view_layer.aovs.add()
-            AOV1.name = "Position_AA$$aoP"
-            AOV1.type = "COLOR"
-        existing_aov_names = {aov.name for aov in bpy.context.view_layer.aovs}
-        if "Pref" not in existing_aov_names:
-            AOV1 = bpy.context.view_layer.aovs.add()
-            AOV1.name = "Pref"
-            AOV1.type = "COLOR"
-
+        kind = context.scene.IDS_DataMatType
+        context.view_layer.material_override = load_material(kind)
+        configure_aovs(context.view_layer, kind)
         return {"FINISHED"}
+
+
+class IDS_OT_Setup_DataLayers(Operator):
+    bl_idname = "viewlayer.setup_data_layers"
+    bl_label = "Setup All DATA Layers"
+    bl_description = "Create or update unlocked DATA layers without building compositor nodes"
+    bl_options = {"REGISTER", "UNDO"}
+
+    current_only: bpy.props.BoolProperty(default=False, options={"HIDDEN", "SKIP_SAVE"})
+
+    @classmethod
+    def poll(cls, context):
+        return context.window is not None and context.scene is not None and context.scene.is_editable
+
+    @classmethod
+    def description(cls, context, properties):
+        if properties.current_only:
+            return bpy.app.translations.pgettext("Set up only the current source and DATA pair")
+        return bpy.app.translations.pgettext(cls.bl_description)
+
+    def execute(self, context):
+        return setup_layers(context, self.current_only, self.report)
 
 
 class IDS_MT_Make_DatalayerMenu(bpy.types.Menu):
@@ -215,6 +193,7 @@ class IDS_MT_Make_DatalayerMenu(bpy.types.Menu):
 
     def draw(self, context):
         layout = self.layout
+        layout.operator(IDS_OT_Make_DatalayerAll.bl_idname)
         layout.operator(
             IDS_OT_Make_DatalayerCopy.bl_idname, text=IDS_OT_Make_DatalayerCopy.bl_label
         )

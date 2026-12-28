@@ -32,13 +32,32 @@ By turning on **`Use Independent DATA Layer`**, the usual viewlayers no longer g
 
 In some situations, you might want to use Independent DATA Layer. **For example**, your scene has a volume fog that covers everything, when you output depth/position or other data channels, it causes unfixable noise. So now you can use a Independent DATA Layer, hide that volume object using collection, the datas from this layer will no-longer have noise. 
 
-1. **`Make A DATA Layer` button**: 
+#### Manual DATA Layer Setup (6.0.0)
 
-    Toggle a **MENU** for making a data exclusive viewlayer. This button is actually a modified `Add View Layer` button on the top right corner of blender, the 2 choice on the called menu are actually modified versions of `Copy Settings` and `New` in `Add View Layer`.
-2. **`Convert To DATA Layer` button**: 
+Enable **Advanced** and **Use Independent DATA Layer**. Choose a material and the settings to apply, then click **Setup All DATA Layers** or **Update Current Viewlayer** in the DATA box. Neither action builds compositor nodes. The main Cook and Update buttons do not run DATA setup.
+
+- **All** creates missing pairs and updates unlocked pairs, including sources disabled for rendering. **Current** works from either side of a pair. Both restore the active layer.
+- A new layer starts as a copy of its source. Unchecked options leave the copied or existing settings alone. Unchecking an option later does not undo an earlier setup.
+- Select an existing DATA layer and clear **Lock DATA Layer** to include it. Unmarked layers start locked. A dedicated layer without a matching source is skipped. If a source is renamed, select its original DATA layer and use **Update Current Viewlayer** to confirm the pairing.
+- **Sync Collection Visibility** copies exclusion, holdout, indirect-only and viewport hiding down the collection tree. Turn it off to keep custom exclusions, such as fog.
+- **Auto Material Override** uses the material selected above. **Auto Create AOVs** maintains Pref and the selected AA depth and position passes. Other AOVs are retained.
+- **Optimize Render Passes** removes DATA light groups, disables redundant shading passes, denoising and native Deep, and follows the Cryptomatte routing setting. Combined and technical passes are retained. Denoising data is retained for Artistic Depth if present.
+- **Override Samples** defaults to 10. The existing sample override in add-on preferences can still replace this value during Cook, even on a locked layer. The lock applies only to these manual setup actions.
+
+#### Other DATA tools
+
+1. **`Make A DATA Layer` button**
+
+    Open the menu to create a blank layer, copy the current layer or add missing DATA layers without applying setup settings.
+
+2. **`Create DATA Layers for All View Layers`**
+
+    Copy each regular view layer in the current scene, including layers disabled for rendering. For example, `fg` creates `-_-exP_fg_DATA`. Existing matching layers are skipped, so you can run this again after adding more view layers. The original active layer is restored. Apply material overrides and run Cook Nodetree separately.
+
+3. **`Convert To DATA Layer` button**
 
     Convert current viewlayer to a DATA layer, by adding `"-_-exP_"`, `"_DATA"` to the begining and end of the viewlayer's name.
-3. **DATA Layer Material Override**:
+4. **DATA Layer Material Override**
 
     Using this function, we can set **pre-made AOV material** as current layer's material override, automatically setup AOV outputs which you've chosen. Now there are 4 AOV outputs you can use: Antialiased Pworld, Pref, Depth/z, and fake DEEP.
 

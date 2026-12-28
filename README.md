@@ -26,7 +26,7 @@ Co-work with [Industrial Light AOV Splitter](https://github.com/RolandVyens/Indu
 
 ![3 0界面](https://github.com/user-attachments/assets/a35ebfd8-acd5-495b-b23a-33b4fe298d75)
 
-插件版本 / Add-on version: **5.3.0** · Blender **4.2+**
+插件版本 / Add-on version: **6.0.1** · Blender **4.2+**
 
 **自动关闭默认渲染输出：** 在插件偏好设置 → 核心功能中配置，默认开启。创建或更新节点树后自动关闭场景 `Save Output`，通过 File Output 节点保存 AOV。此功能需要 Blender 5.2 或支持该功能的版本。
 
@@ -44,6 +44,26 @@ Join [Discord](https://discord.com/invite/qGyYXUNTnm) for discussion
 
 ---
 **Update Log:**
+
+2026.12.29: version 6.0.1
+
+- 输出小工具支持一次清理所有视图层的无贡献灯光组。各层独立判断，只移除列表项。修复几何节点独立物体和集合输入的漏检，限制预览页码范围。
+- Clean unused light group entries across all view layers in one pass. Each layer is checked independently. The preview respects page bounds and detects standalone Object and Collection inputs in Geometry Nodes.
+
+2026.12.28: version 6.0.0
+
+- 在独立数据层设置中，手动配置所有数据层或当前层对。可选择材质覆盖、AOV、集合可见性、通道优化和采样数。历史数据层默认锁定。
+- Setup all DATA layers or just the active pair manually. Choose which settings to apply. Existing unmarked DATA layers start locked. Run Cook Nodetree separately.
+
+2026.12.28: version 5.4.0
+
+- 修复视图层或灯光组名称过长、含有 `--` 时的节点连线和排列问题。
+- 关闭清理后，重复执行 Cook Nodetree 会复用已有节点，保留降噪节点的静音设置。
+
+**English**
+
+- Fixed wiring and layout for long view layer and light group names, including names containing `--`.
+- With node clearing disabled, Cook Nodetree reuses existing nodes and preserves denoiser mute settings.
 
 2026.11.17: version 5.3.0
 

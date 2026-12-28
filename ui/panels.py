@@ -5,14 +5,17 @@
 import bpy
 
 from ..handy_functions import BlenderCompat, CompositorHelper, IDS_OT_Open_Preference
+from ..core.node_builder import is_data_layer
 from ..operators import (
     Compositor_OT_enable_use_nodes,
     IDS_OT_Turn_Denoise,
     IDS_OT_Make_Tree,
     IDS_OT_Update_Tree,
     IDS_OT_Arr_Tree,
+    IDS_OT_Clean_Lightgroups,
     IDS_OT_Delete_Trash,
     IDS_OT_CloudMode,
+    IDS_OT_Setup_DataLayers,
     IDS_OT_Draw_DataMenu,
     IDS_OT_Convert_DATALayer,
     IDS_OT_Override_DATAMaTadv,
@@ -67,6 +70,8 @@ class IDS_PT_OutputPanel_Base:
         if bpy.context.scene.render.engine == "CYCLES":
             passes_denoised = True
             for viewlayer in bpy.context.scene.view_layers:
+                if context.scene.IDS_AdvMode and context.scene.IDS_UseDATALayer and is_data_layer(viewlayer.name):
+                    continue
                 if viewlayer.cycles.denoising_store_passes is False:
                     passes_denoised = False
             if passes_denoised == False:
@@ -123,6 +128,29 @@ class IDS_PT_OutputPanel_Base:
                     box4 = box3.box()
                     box4.label(text="Antialias Depth Addition:")
                     box4.prop(context.scene, "IDS_fakeDeep")
+
+                setup = box2.box()
+                setup.label(text="DATA Layer Setup", icon="RENDERLAYERS")
+                scene = context.scene
+                setup.prop(scene, "IDS_SetupMaterial")
+                setup.prop(scene, "IDS_SetupAOVs")
+                setup.prop(scene, "IDS_SetupCollections")
+                setup.prop(scene, "IDS_SetupOptimize")
+                row = setup.row(align=True)
+                row.prop(scene, "IDS_SetupSamples")
+                if scene.IDS_SetupSamples:
+                    row.prop(scene, "IDS_SetupSampleCount", text="")
+                if addon_prefs.Auto_Data_Sample:
+                    setup.label(text="Cook overrides DATA samples in Preferences", icon="INFO")
+                if is_data_layer(context.view_layer.name):
+                    setup.prop(context.view_layer, "IDS_DataLocked",
+                               icon="LOCKED" if context.view_layer.IDS_DataLocked else "UNLOCKED")
+                actions = setup.column(align=True)
+                actions.operator(IDS_OT_Setup_DataLayers.bl_idname, icon="DUPLICATE").current_only = False
+                actions.operator(
+                    IDS_OT_Setup_DataLayers.bl_idname, text="Update Current Viewlayer",
+                    text_ctxt="IAC_DATA", icon="NODE_INSERT_OFF"
+                ).current_only = True
         layout.prop(context.scene, "IDS_DelNodE")
         layout.prop(context.scene, "IDS_Autoarr")
         col = layout.column()
@@ -133,11 +161,10 @@ class IDS_PT_OutputPanel_Base:
         col1.operator(IDS_OT_Arr_Tree.bl_idname, icon="MOD_ARRAY")
         col1.operator(IDS_OT_Set_Material_AOV.bl_idname, icon="MATERIAL")
         col2 = layout.column()
-        if addon_prefs.Show_QuickDel is True:
-            col2.label(text="Output Tools:")
+        col2.label(text="Output Tools:")
+        col2.operator(IDS_OT_Clean_Lightgroups.bl_idname, icon="LIGHT")
+        if addon_prefs.Show_QuickDel:
             col2.operator(IDS_OT_Delete_Trash.bl_idname, icon="TRASH")
-        else:
-            col2.label(text="Enable Output Tools in addon setting")
         if context.scene.IDS_CloudModeActive:
             col2.operator(IDS_OT_CloudMode.bl_idname, text="Restore Path Preset", icon="LOOP_BACK")
         else:

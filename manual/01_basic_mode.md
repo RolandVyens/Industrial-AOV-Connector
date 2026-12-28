@@ -23,6 +23,12 @@
 `Cook Nodetree` and `Update Current Viewlayer` automatically turn off scene `Save Output` when **Automatically Disable Default Render Output** is enabled. Find this preference under **Core Function**; it is enabled by default and requires Blender 5.2 or a build that supports this feature.
 
 ---
+### Clean Light Groups in All View Layers
+
+Open **Output Tools → Clean Light Groups in All View Layers**. Review the proposed removals by layer. One confirmation applies all pages to the current scene, including layers disabled for rendering. Each layer is checked independently. A group removed from one list can remain in another. Object and world assignments are preserved. Undo restores the lists.
+
+The scan checks render visibility, collection exclusions, object assignments, instance references and the effective world. It ignores viewport hiding, light power and color. A renderable light keeps its group even at zero power. The tool does not evaluate shaders or render frames.
+
 ### **UI hidden content**
 - **`Delete Useless Default Renders` button**: 
 

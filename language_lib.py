@@ -494,5 +494,44 @@ language_dict["zh_CN"].update({
     ): "创建或更新节点树后，关闭场景的 Save Output，通过文件输出节点保存结果。需要 Blender 支持 Save Output",
 })
 
+language_dict["zh_CN"].update({
+    ("Operator", "Create DATA Layers for All View Layers"): "为所有视图层生成数据层",
+    ("*", "Copy each regular view layer to a DATA layer, skipping existing layers"): "逐层复制普通视图层的设置和通道，跳过已有数据层",
+    ("*", "DATA layers created: {created}, already present: {skipped}"): "已创建 {created} 个数据层，跳过 {skipped} 个已有数据层",
+    ("*", "Could not create DATA layer for {layer}"): "无法为 {layer} 创建数据层",
+})
+
+language_dict["zh_CN"].update({
+    ("*", "DATA Layer Setup"): "数据层设置",
+    ("Operator", "Setup All DATA Layers"): "设置所有数据层",
+    ("IAC_DATA", "Update Current Viewlayer"): "更新当前数据层",
+    ("*", "Auto Material Override"): "自动覆盖材质",
+    ("*", "Auto Create AOVs"): "自动创建 AOV",
+    ("*", "Sync Collection Visibility"): "同步集合可见性",
+    ("*", "Optimize Render Passes"): "优化渲染通道",
+    ("*", "Override Samples"): "覆盖采样数",
+    ("*", "Lock DATA Layer"): "锁定数据层",
+    ("*", "Cook overrides DATA samples in Preferences"): "生成节点时会按偏好设置覆盖数据层采样数",
+    ("*", "Source changed. Run Update Current on {layer} to pair with {source}"): "源层已变化。如需配对到 {source}，请在 {layer} 上更新当前层",
+    ("*", "Skip this layer during manual DATA setup"): "手动设置数据层时跳过此层",
+    ("*", "Remove light groups and disable redundant color passes, Deep and denoising on DATA layers"): "移除数据层的灯光组，关闭多余颜色通道、Deep 和降噪",
+    ("*", "Create or update unlocked DATA layers without building compositor nodes"): "创建或更新未锁定的数据层，不生成合成节点",
+    ("*", "Set up only the current source and DATA pair"): "只配置当前视图层对应的数据层",
+    ("*", "No matching source view layer"): "找不到对应的源视图层",
+    ("*", "No unlocked DATA layers to set up"): "没有可设置的未锁定数据层",
+    ("*", "DATA layers created: {created}, updated: {updated}, skipped: {skipped}"): "数据层已创建 {created} 个，更新 {updated} 个，跳过 {skipped} 个",
+})
+
+language_dict["zh_CN"].update({
+    ("Operator", "Clean Light Groups in All View Layers"): "清理所有视图层的无贡献灯光组",
+    ("*", "Check each view layer separately. Remove only unused list entries in this scene"): "逐层判断，仅从当前场景各视图层的列表中移除无贡献的灯光组",
+    ("*", "No unused light groups found"): "所有视图层均无可清理的灯光组",
+    ("*", "Remove {count} entries across {layers} view layers"): "将从 {layers} 个视图层中移除共 {count} 个灯光组列表项",
+    ("*", "Preview page (1–{pages})"): "预览页码（1–{pages}）",
+    ("*", "Object and world assignments will be kept"): "保留物体和世界环境的灯光组设置",
+    ("*", "Light groups changed. Preview again"): "灯光组已变化，请重新预览",
+    ("*", "Removed {count} entries across {layers} view layers"): "已从 {layers} 个视图层中移除共 {count} 个灯光组列表项",
+})
+
 # Make zh_HANS reference the same dictionary as zh_CN
 language_dict["zh_HANS"] = language_dict["zh_CN"]
