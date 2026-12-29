@@ -56,14 +56,15 @@ for kind, (mat, wanted) in setup.MATERIALS.items():
     assert not d.use_pass_cryptomatte_object and fg.use_pass_cryptomatte_object
     assert d.layer_collection.children[0].children[0].exclude
 assert len(layers) == 4
-d.IDS_DataLocked = True
+assert not hasattr(bpy.types.ViewLayer, "IDS_DataLocked")
+d["IDS_DataLocked"] = True  # Ignore a saved 6.0.1 flag.
 d.samples = 91
-assert op(current_only=True) == {"CANCELLED"}
+assert op(current_only=True) == {"FINISHED"} and d.samples == 17
+d.samples = 91
 assert op() == {"FINISHED"}
-assert len(layers) == 5 and d.samples == 91 and ctx.view_layer == d
+assert len(layers) == 5 and d.samples == 17 and ctx.view_layer == d
 bgdata = layers["-_-exP_bg_DATA"]
 bgdata.samples = 22
-d.IDS_DataLocked = False
 fg.name = "renamed"
 scene.IDS_UseAdvCrypto = False
 scene.IDS_SetupSampleCount = 13
@@ -103,12 +104,10 @@ with tempfile.TemporaryDirectory() as temp:
     legacy.samples = 78
     ctx.window.view_layer = layers.new("legacy")
     ctx.scene.IDS_SetupSamples = True
-    assert op(current_only=True) == {"CANCELLED"} and legacy.samples == 78
-    legacy.IDS_DataLocked = False
     assert op(current_only=True) == {"FINISHED"} and legacy.samples == 13
     assert bpy.ops.scene.view_layer_add(type="COPY") == {"FINISHED"}
     ctx.view_layer.name = "replacement"
     layers.remove(layers["legacy"])
     legacy.samples = 89
     assert op(current_only=True) == {"CANCELLED"} and legacy.samples == 89
-print("PASS manual DATA All/Current, locks, material/AOV modes, isolation, rename and reload")
+print("PASS manual DATA All/Current, legacy layers, material/AOV modes, isolation, rename and reload")

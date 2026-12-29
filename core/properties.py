@@ -198,9 +198,6 @@ def register_properties():
     )
     bpy.types.Scene.IDS_SetupSamples = bpy.props.BoolProperty(name="Override Samples", default=True)
     bpy.types.Scene.IDS_SetupSampleCount = bpy.props.IntProperty(name="Samples", default=10, min=1, max=4096)
-    bpy.types.ViewLayer.IDS_DataLocked = bpy.props.BoolProperty(
-        name="Lock DATA Layer", description="Skip this layer during manual DATA setup", default=True,
-    )
 
     # DATA layer material type
     bpy.types.Scene.IDS_DataMatType = bpy.props.EnumProperty(
@@ -246,8 +243,6 @@ def register_properties():
 
 def unregister_properties():
     """Unregister all scene properties."""
-    if hasattr(bpy.types.ViewLayer, "IDS_DataLocked"):
-        del bpy.types.ViewLayer.IDS_DataLocked
     props = [
         "IDS_ConfIg",
         "IDS_FileloC",

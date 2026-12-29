@@ -36,13 +36,14 @@ In some situations, you might want to use Independent DATA Layer. **For example*
 
 Enable **Advanced** and **Use Independent DATA Layer**. Choose a material and the settings to apply, then click **Setup All DATA Layers** or **Update Current Viewlayer** in the DATA box. Neither action builds compositor nodes. The main Cook and Update buttons do not run DATA setup.
 
-- **All** creates missing pairs and updates unlocked pairs, including sources disabled for rendering. **Current** works from either side of a pair. Both restore the active layer.
+- **All** creates missing pairs and updates matching DATA layers, including those from older projects and sources disabled for rendering. **Current** works from either side of a pair. Both restore the active layer.
 - A new layer starts as a copy of its source. Unchecked options leave the copied or existing settings alone. Unchecking an option later does not undo an earlier setup.
-- Select an existing DATA layer and clear **Lock DATA Layer** to include it. Unmarked layers start locked. A dedicated layer without a matching source is skipped. If a source is renamed, select its original DATA layer and use **Update Current Viewlayer** to confirm the pairing.
+- A dedicated layer without a matching source is skipped. If a source is renamed, select its original DATA layer and use **Update Current Viewlayer** to confirm the pairing.
 - **Sync Collection Visibility** copies exclusion, holdout, indirect-only and viewport hiding down the collection tree. Turn it off to keep custom exclusions, such as fog.
 - **Auto Material Override** uses the material selected above. **Auto Create AOVs** maintains Pref and the selected AA depth and position passes. Other AOVs are retained.
+- Creating or setting up a DATA layer disables Volumes and volume passes even when pass optimization is off. The layer uses a shared black World override from the bundled World--exP preset, with zero background strength, no volume connection and no light group. The scene World and regular layer overrides stay unchanged. Use a surface-only material override for mesh shaders that contain volumes.
 - **Optimize Render Passes** removes DATA light groups, disables redundant shading passes, denoising and native Deep, and follows the Cryptomatte routing setting. Combined and technical passes are retained. Denoising data is retained for Artistic Depth if present.
-- **Override Samples** defaults to 10. The existing sample override in add-on preferences can still replace this value during Cook, even on a locked layer. The lock applies only to these manual setup actions.
+- **Override Samples** defaults to 10. The existing sample override in add-on preferences can still replace this value during Cook.
 
 #### Other DATA tools
 

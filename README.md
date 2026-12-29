@@ -26,7 +26,7 @@ Co-work with [Industrial Light AOV Splitter](https://github.com/RolandVyens/Indu
 
 ![3 0界面](https://github.com/user-attachments/assets/a35ebfd8-acd5-495b-b23a-33b4fe298d75)
 
-插件版本 / Add-on version: **6.0.1** · Blender **4.2+**
+插件版本 / Add-on version: **6.0.2** · Blender **4.2+**
 
 **自动关闭默认渲染输出：** 在插件偏好设置 → 核心功能中配置，默认开启。创建或更新节点树后自动关闭场景 `Save Output`，通过 File Output 节点保存 AOV。此功能需要 Blender 5.2 或支持该功能的版本。
 
@@ -44,6 +44,11 @@ Join [Discord](https://discord.com/invite/qGyYXUNTnm) for discussion
 
 ---
 **Update Log:**
+
+2026.12.29: version 6.0.2
+
+- 创建或更新 DATA 层时自动关闭体积并覆盖空白世界。修复源层世界覆盖丢失，跳过带动画的预设。取消锁定，Setup All 会更新匹配的旧层。
+- DATA layers disable volumes and use a blank World. Source World overrides survive reloads, and animated presets are skipped. Locks are removed, so Setup All updates matching legacy layers.
 
 2026.12.29: version 6.0.1
 

@@ -405,7 +405,7 @@ import zipfile
 import os
 
 source = r'path\to\Industrial-AOV-Connector'
-version = '6.0.1'  # Match blender_manifest.toml
+version = '6.0.2'  # Match blender_manifest.toml
 output_dir = r'E:\各类素材\blender_plugins\selfmade\Industrial-AOV-Connector'
 os.makedirs(output_dir, exist_ok=True)
 dest = os.path.join(output_dir, f'Industrial-AOV-Connector {version}.zip')

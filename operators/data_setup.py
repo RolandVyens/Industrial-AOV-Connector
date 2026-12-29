@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Manual DATA setup. These functions never build compositor nodes."""
 
+from collections import Counter
 from pathlib import Path
 from uuid import uuid4
 from zlib import crc32
@@ -77,6 +78,69 @@ def sync_collections(source, target):
         sync_collections(src, dst)
 
 
+def _world_users_missing():
+    # Native View Layer COPY can leave a World with fewer users than actual
+    # scene references. Replacing an override could then orphan the original.
+    refs = Counter()
+    for scene in bpy.data.scenes:
+        refs[scene.world] += 1
+        refs.update(layer.world_override for layer in scene.view_layers)
+    return any(w and w.users < count + int(w.use_fake_user) for w, count in refs.items())
+
+
+def load_data_world():
+    """Reuse a local IAC preset without claiming a user's identically named World."""
+    for world in bpy.data.worlds:
+        if world.library or world.get("_iac_blank_world") != 1 or world.lightgroup:
+            continue
+        if world.animation_data or (bpy.app.version < (5, 0, 0) and not world.use_nodes):
+            continue
+        tree = world.node_tree
+        if not tree or tree.animation_data or len(tree.nodes) != 2 or len(tree.links) != 1:
+            continue
+        link = tree.links[0]
+        bg = link.from_node
+        if (bg.type == "BACKGROUND" and link.to_node.type == "OUTPUT_WORLD"
+                and not (bg.mute or link.is_muted or link.to_node.mute)
+                and link.to_socket.identifier == "Surface"
+                and bg.inputs["Strength"].default_value == 0
+                and not any(bg.inputs["Color"].default_value[:3])):
+            if _world_users_missing():
+                # A real library append rebuilds ID user counts in 4.5 and
+                # ICP 5.3. Keep the existing preset, discard only our import.
+                temporary = _append_data_world()
+                bpy.data.worlds.remove(temporary, do_unlink=False)
+            return world
+    return _append_data_world()
+
+
+def _append_data_world():
+    path = Path(__file__).resolve().parents[1] / "asset.blend"
+    with bpy.data.libraries.load(str(path), link=False) as (available, requested):
+        if "World--exP" not in available.worlds:
+            raise ValueError(f"World--exP missing from {path}")
+        requested.worlds = ["World--exP"]
+    world = requested.worlds[0]
+    if world is None:
+        raise ValueError("Cannot load World--exP")
+    if _world_users_missing():
+        bpy.data.worlds.remove(world, do_unlink=False)
+        raise RuntimeError("World reference counts are inconsistent. Save and reopen the file.")
+    return world
+
+
+def disable_data_volumes(target, world=None):
+    """Disable grid volumes, volume passes and World fog only for the DATA layer."""
+    target.world_override = world if world is not None else load_data_world()
+    target.use_volumes = False
+    for prop in (
+        "use_pass_atmosphere", "use_pass_volume_direct", "use_pass_volume_indirect",
+        "use_pass_volume_scatter", "use_pass_volume_transmit", "use_pass_volume_majorant",
+    ):
+        if getattr(target.cycles, prop, False):
+            setattr(target.cycles, prop, False)
+
+
 def optimize_passes(scene, source, target):
     # Preserve Combined and technical passes used by the DATA output.
     for suffix in (
@@ -90,9 +154,7 @@ def optimize_passes(scene, source, target):
         if getattr(target, prop, False):
             setattr(target, prop, False)
     for prop in (
-        "use_lightgroup_light_pass_aovs", "use_pass_atmosphere", "use_pass_shadow_catcher",
-        "use_pass_volume_direct", "use_pass_volume_indirect", "use_pass_volume_scatter",
-        "use_pass_volume_transmit", "use_pass_volume_majorant", "use_denoising",
+        "use_lightgroup_light_pass_aovs", "use_pass_shadow_catcher", "use_denoising",
         "denoising_store_motion_passes",
     ):
         if getattr(target.cycles, prop, False):
@@ -140,10 +202,22 @@ def _pairs(layers):
     return result
 
 
-def _copy_layer(window, source):
+def copy_layer(window, source):
     window.view_layer = source
-    if "FINISHED" not in bpy.ops.scene.view_layer_add(type="COPY") or window.view_layer == source:
+    # Native COPY on 4.5 and ICP 5.3 copies the World pointer without
+    # incrementing its users. Assign it through RNA on both layers instead.
+    world = source.world_override
+    if world:
+        source.world_override = None
+    try:
+        result = bpy.ops.scene.view_layer_add(type="COPY")
+    finally:
+        if world:
+            source.world_override = world
+    if "FINISHED" not in result or window.view_layer == source:
         raise RuntimeError(f"Cannot copy {source.name}")
+    if world:
+        window.view_layer.world_override = world
     return window.view_layer
 
 
@@ -165,8 +239,6 @@ def setup_layers(context, current_only, report):
             report({"WARNING"}, f"DATA layer conflict: {source.name}")
             continue
         if target is not None:
-            if target.IDS_DataLocked:
-                continue
             # A renamed source and a COPY whose original was deleted can
             # carry identical metadata. Require a DATA-side update to rebind.
             if target.get(LAST_SOURCE, source.name) != source.name and not (
@@ -179,21 +251,21 @@ def setup_layers(context, current_only, report):
 
     created = updated = 0
     if not pending:
-        if not pairs or all(d is not None and d.IDS_DataLocked for _, d, _ in pairs):
-            report({"WARNING"}, translate("No unlocked DATA layers to set up"))
+        if not pairs:
+            report({"WARNING"}, translate("No matching source view layer"))
         return {"CANCELLED"}
     changed = False
     try:
+        world = load_data_world()
         material = load_material(scene.IDS_DataMatType) if scene.IDS_SetupMaterial else None
         for source, target in pending:
             expected = data_layer_name(source.name)
             if target is None:
-                target = _copy_layer(window, source)
+                target = copy_layer(window, source)
                 changed = True
                 created += 1
                 if SOURCE_ID in target:
                     del target[SOURCE_ID]
-                target.IDS_DataLocked = False
             else:
                 updated += 1
             changed = True
@@ -203,6 +275,7 @@ def setup_layers(context, current_only, report):
             source[SOURCE_ID] = uid
             target[OWNER_ID] = uid
             target[LAST_SOURCE] = source.name
+            disable_data_volumes(target, world)
             if scene.IDS_SetupCollections:
                 sync_collections(source.layer_collection, target.layer_collection)
             if material is not None:

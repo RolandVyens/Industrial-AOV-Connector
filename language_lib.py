@@ -510,15 +510,12 @@ language_dict["zh_CN"].update({
     ("*", "Sync Collection Visibility"): "同步集合可见性",
     ("*", "Optimize Render Passes"): "优化渲染通道",
     ("*", "Override Samples"): "覆盖采样数",
-    ("*", "Lock DATA Layer"): "锁定数据层",
     ("*", "Cook overrides DATA samples in Preferences"): "生成节点时会按偏好设置覆盖数据层采样数",
     ("*", "Source changed. Run Update Current on {layer} to pair with {source}"): "源层已变化。如需配对到 {source}，请在 {layer} 上更新当前层",
-    ("*", "Skip this layer during manual DATA setup"): "手动设置数据层时跳过此层",
     ("*", "Remove light groups and disable redundant color passes, Deep and denoising on DATA layers"): "移除数据层的灯光组，关闭多余颜色通道、Deep 和降噪",
-    ("*", "Create or update unlocked DATA layers without building compositor nodes"): "创建或更新未锁定的数据层，不生成合成节点",
+    ("*", "Create or update matching DATA layers without building compositor nodes"): "创建或更新对应的数据层，不生成合成节点",
     ("*", "Set up only the current source and DATA pair"): "只配置当前视图层对应的数据层",
     ("*", "No matching source view layer"): "找不到对应的源视图层",
-    ("*", "No unlocked DATA layers to set up"): "没有可设置的未锁定数据层",
     ("*", "DATA layers created: {created}, updated: {updated}, skipped: {skipped}"): "数据层已创建 {created} 个，更新 {updated} 个，跳过 {skipped} 个",
 })
 

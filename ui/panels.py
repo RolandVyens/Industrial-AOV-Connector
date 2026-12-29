@@ -142,9 +142,6 @@ class IDS_PT_OutputPanel_Base:
                     row.prop(scene, "IDS_SetupSampleCount", text="")
                 if addon_prefs.Auto_Data_Sample:
                     setup.label(text="Cook overrides DATA samples in Preferences", icon="INFO")
-                if is_data_layer(context.view_layer.name):
-                    setup.prop(context.view_layer, "IDS_DataLocked",
-                               icon="LOCKED" if context.view_layer.IDS_DataLocked else "UNLOCKED")
                 actions = setup.column(align=True)
                 actions.operator(IDS_OT_Setup_DataLayers.bl_idname, icon="DUPLICATE").current_only = False
                 actions.operator(
